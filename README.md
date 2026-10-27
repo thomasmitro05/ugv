@@ -1,1 +1,51 @@
-# ugh
+# UGV01 Command Dashboard
+
+Web dashboard hosted on a Raspberry Pi that sends drive commands to the
+Waveshare UGV01's ESP32 over UART. Includes an emergency stop.
+
+## Run
+
+    python3 -m venv venv
+    source venv/bin/activate
+    pip install -r requirements.txt
+    python app.py --mock                 # no robot: commands are printed
+    python app.py --port /dev/serial0    # real ESP32 (use /dev/ttyUSB0 over USB)
+
+Then open `http://<pi-ip>:8000` from a computer or phone on the same network.
+Find the Pi's address with `hostname -I`.
+
+For the real robot, first enable the UART (`sudo raspi-config` -> Interface
+Options -> Serial Port: login shell No, hardware Yes), add your user to the
+`dialout` group, and reboot. On a Pi 3, also add `dtoverlay=disable-bt` to
+`/boot/firmware/config.txt`.
+
+## Using the dashboard
+
+- **Move:** hold an arrow button (or W/A/S/D / arrow keys). Release to stop.
+  Left and right spin the robot in place.
+- **Speed:** pick Slow (0.1 m/s), Middle (0.2) or Fast (0.3) before moving.
+- **Stop:** the Stop button sends a zero-speed command.
+- **Emergency stop:** press the red button or the Space bar. The robot stops
+  and the drive buttons lock. Press "Restart (re-arm)" to unlock them.
+- **Last command:** shown at the bottom of the page. In mock mode the same
+  commands print in the Pi's terminal, e.g. `-> {'T': 1, 'L': 0.1, 'R': 0.1}`.
+
+| Button | Command sent to the ESP32 |
+|---|---|
+| Forward / Backward | `{"T":1,"L":+s,"R":+s}` / `{"T":1,"L":-s,"R":-s}` |
+| Left / Right | `{"T":1,"L":-s,"R":+s}` / `{"T":1,"L":+s,"R":-s}` |
+| Stop, or button released | `{"T":1,"L":0,"R":0}` |
+| Emergency stop | `{"T":1,"L":0,"R":0}` x3, then drive is locked |
+
+Commands follow the Waveshare UGV01 JSON command set (`T:1`, wheel speeds in
+m/s, -0.5 to +0.5, positive = forward).
+
+## Safety
+
+- The emergency stop is a software stop, not a hardware cutoff. Keep the
+  robot's power switch within reach.
+- Drive commands expire after 0.4 s, so closing the page or losing Wi-Fi stops
+  the robot. Speed is capped by `--max-speed` (default 0.3).
+- There is no login. Use a trusted network.
+- First test with the robot's tracks off the ground. Check that Left spins
+  left and Right spins right; if not, swap the signs in `DIRS` in `app.py`.

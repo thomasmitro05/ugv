@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Robot Monitor</title>
+<style>
+  body{font:16px system-ui,sans-serif;max-width:400px;margin:16px auto;padding:0 12px}
+  h1{font-size:20px;display:flex;justify-content:space-between;align-items:center}
+  #status{font-size:14px;padding:3px 12px;border:1.5px solid #333;border-radius:999px}
+  button{font:inherit;border:1.5px solid #333;border-radius:8px;background:#fff;touch-action:none;user-select:none}
+  button.on{background:#7ba0b5}
+  .pad{display:grid;grid-template-columns:repeat(3,80px);grid-auto-rows:64px;gap:8px;justify-content:center;margin:20px 0}
+  .pad button{font-size:22px}
+  #f{grid-column:2;grid-row:1}#l{grid-column:1;grid-row:2}#r{grid-column:3;grid-row:2}#b{grid-column:2;grid-row:3}
+  #fl{grid-column:1;grid-row:1}#fr{grid-column:3;grid-row:1}#bl{grid-column:1;grid-row:3}#br{grid-column:3;grid-row:3}
+  #stop{grid-column:2;grid-row:2;font-size:15px}
+  .speeds{display:flex;gap:8px;justify-content:center}
+  .speeds button{flex:1;padding:8px}
+  #estop{width:100%;height:90px;font-size:26px;font-weight:800;background:#f2c9c5;border:3px solid #c0392b;margin-top:20px}
+  #rearm{width:100%;padding:10px;margin-top:8px;display:none}
+  #msg{color:#c0392b;font-weight:600;min-height:1.4em}
+  small{color:#666;word-break:break-all}
+</style></head><body>
+<h1>Robot Monitor <span id="status">...</span></h1>
+<div id="msg"></div>
+<div class="pad">
+  <button id="fl" data-d="forward_left">&#8598;</button>
+  <button id="f" data-d="forward">&#9650;</button>
+  <button id="fr" data-d="forward_right">&#8599;</button>
+  <button id="l" data-d="left">&#9664;</button>
+  <button id="stop">Stop</button>
+  <button id="r" data-d="right">&#9654;</button>
+  <button id="bl" data-d="backward_left">&#8601;</button>
+  <button id="b" data-d="backward">&#9660;</button>
+  <button id="br" data-d="backward_right">&#8600;</button>
+</div>
+<div class="speeds">
+  <button data-s="0.1" class="on">Slow</button>
+  <button data-s="0.2">Middle</button>
+  <button data-s="0.3">Fast</button>
+</div>
+<button id="estop">EMERGENCY STOP</button>
+<button id="rearm">Restart (re-arm) after E-STOP</button>
+<p><small>Hold a button or W/A/S/D to move. Space = emergency stop.<br>Last command: <span id="last">-</span></small></p>
+
+<script>
+const $ = id => document.getElementById(id);
+let estopped = false, dir = null, timer = null, speed = 0.1;
+const post = (p, b) => fetch('/api/' + p, {method:'POST', keepalive:true,
+  headers:{'Content-Type':'application/json'}, body:JSON.stringify(b || {})}).then(r => r.json());
+
+function render() {
+  $('status').textContent = estopped ? 'Stopped (E-STOP)' : 'Running';
+  $('status').style.background = estopped ? '#f2c9c5' : '#d8f0e3';
+  $('rearm').style.display = estopped ? 'block' : 'none';
+  document.querySelectorAll('[data-d]').forEach(b => b.disabled = estopped);
+}
+function send() {
+  post('drive', {direction:dir, speed:speed})
+    .then(r => { if (!r.ok) { halt(false); $('msg').textContent = r.error; } })
+    .catch(() => { halt(false); $('msg').textContent = 'Lost connection to the Pi'; });
+}
+function go(d) {
+  if (estopped || dir === d) return;
+  halt(false); dir = d; $('msg').textContent = '';
+  document.querySelector('[data-d=' + d + ']').classList.add('on');
+  send(); timer = setInterval(send, 150);   // firmware needs repeated commands (3 s heartbeat)
+}
+function halt(notify = true) {
+  clearInterval(timer); timer = null;
+  document.querySelectorAll('[data-d].on').forEach(b => b.classList.remove('on'));
+  if (notify && dir) post('stop').catch(() => {});
+  dir = null;
+}
+async function estop() {
+  halt(false); estopped = true; render();
+  try { const r = await post('estop'); $('msg').textContent = r.ok ? '' : 'E-STOP NOT DELIVERED - CUT POWER!'; }
+  catch (e) { $('msg').textContent = 'E-STOP NOT CONFIRMED - CANNOT REACH PI - CUT POWER!'; }
+}
+
+document.querySelectorAll('[data-d]').forEach(b => {
+  b.addEventListener('pointerdown', e => { b.setPointerCapture(e.pointerId); go(b.dataset.d); });
+  ['pointerup','pointercancel','lostpointercapture'].forEach(ev => b.addEventListener(ev, () => halt()));
+});
+document.querySelectorAll('[data-s]').forEach(b => b.onclick = () => {
+  speed = +b.dataset.s;
+  document.querySelectorAll('[data-s]').forEach(x => x.classList.toggle('on', x === b));
+});
+$('stop').onclick = () => { halt(false); post('stop'); };
+$('estop').onclick = estop;
+$('rearm').onclick = async () => { await post('rearm'); estopped = false; $('msg').textContent = ''; render(); };
+window.onblur = () => halt();
+
+const KEYS = {w:'forward', s:'backward', a:'left', d:'right', arrowup:'forward', arrowdown:'backward', arrowleft:'left', arrowright:'right', q:'forward_left', e:'forward_right', z:'backward_left', c:'backward_right'};
+document.addEventListener('keydown', e => {
+  if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) estop(); return; }
+  const d = KEYS[e.key.toLowerCase()]; if (d && !e.repeat) { e.preventDefault(); go(d); }
+});
+document.addEventListener('keyup', e => { if (KEYS[e.key.toLowerCase()] === dir) halt(); });
+
+setInterval(async () => {
+  try { const s = await (await fetch('/api/status')).json();
+        estopped = s.estopped; $('last').textContent = s.last_cmd ? JSON.stringify(s.last_cmd) : '-'; render(); }
+  catch (e) { $('status').textContent = 'Pi unreachable'; halt(false); }
+}, 500);
+render();
+</script></body></html>
