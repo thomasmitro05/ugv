@@ -5,6 +5,8 @@
 import argparse, json, threading, time
 from flask import Flask, jsonify, request, send_from_directory
 
+import context_monitor
+
 p = argparse.ArgumentParser()
 p.add_argument("--port", default="/dev/serial0")
 p.add_argument("--mock", action="store_true")
@@ -13,31 +15,76 @@ args = p.parse_args()
 
 def speed_cmd(l, r): return {"T": 1, "L": round(l, 3), "R": round(r, 3)}
 STOP = speed_cmd(0, 0)
-TURN = 0.4  
+TURN = 0.4
 DIRS = {"forward": (1, 1), "backward": (-1, -1), "left": (-1, 1), "right": (1, -1),
         "forward_left": (TURN, 1), "forward_right": (1, TURN),
         "backward_left": (-TURN, -1), "backward_right": (-1, -TURN)}
+INA219 = {"T": 70}   # Waveshare: voltage / current / power
+
 ser = None
 if not args.mock:
     import serial
     ser = serial.Serial(args.port, baudrate=115200, timeout=0.1, write_timeout=0.5)
-    ser.setRTS(False)   
+    ser.setRTS(False)
     ser.setDTR(False)
 
 lock = threading.Lock()
 estopped = False
-deadline = 0.0   
+deadline = 0.0
 last_cmd = None
+battery = {
+    "voltage_v": None,
+    "current_a": None,
+    "power_w": None,
+    "percent": None,
+    "source": None,
+}
 
-def send(msg, force=False):
+
+def _update_battery(msg, source):
+    """Parse INA219 (T:70) or chassis feedback (T:1001) for pack voltage."""
+    if not isinstance(msg, dict) or msg.get("T") not in (70, 1001):
+        return
+    volts = None
+    for key in ("v", "V", "voltage", "volt"):
+        if key in msg and msg[key] is not None:
+            try:
+                volts = float(msg[key])
+                break
+            except (TypeError, ValueError):
+                pass
+    if volts is None or not (8.0 <= volts <= 13.5):
+        return
+    cur = msg.get("c", msg.get("C", msg.get("current")))
+    pwr = msg.get("p", msg.get("P", msg.get("power")))
+    try:
+        cur = float(cur) if cur is not None else None
+    except (TypeError, ValueError):
+        cur = None
+    try:
+        pwr = float(pwr) if pwr is not None else None
+    except (TypeError, ValueError):
+        pwr = None
+    battery.update({
+        "voltage_v": round(volts, 3),
+        "current_a": round(cur, 3) if cur is not None else battery["current_a"],
+        "power_w": round(pwr, 3) if pwr is not None else battery["power_w"],
+        "percent": context_monitor.battery_percent_from_voltage(volts),
+        "source": source,
+    })
+
+
+def send(msg, force=False, track=True):
     global last_cmd
     with lock:
         if estopped and not force:
             raise RuntimeError("E-STOP active - press Restart")
-        last_cmd = msg
-        print("->", msg)
+        if track:
+            last_cmd = msg
+            print("->", msg)
         if ser:
             ser.write(json.dumps(msg).encode() + b"\n")
+
 
 def watchdog():
     global deadline
@@ -49,6 +96,49 @@ def watchdog():
             except Exception: pass
 threading.Thread(target=watchdog, daemon=True).start()
 
+
+def serial_reader():
+    """Drain ESP32 feedback for battery (T:1001 continuous / T:70 INA219)."""
+    buf = b""
+    while ser:
+        try:
+            with lock:
+                waiting = ser.in_waiting
+                chunk = ser.read(waiting) if waiting else b""
+            if not chunk:
+                time.sleep(0.05)
+                continue
+            buf += chunk
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    msg = json.loads(line.decode("utf-8", errors="ignore"))
+                except json.JSONDecodeError:
+                    continue
+                src = "ina219" if msg.get("T") == 70 else "chassis"
+                _update_battery(msg, src)
+        except Exception:
+            time.sleep(0.2)
+
+
+def battery_poller():
+    """Ask the ESP32 for INA219 info every few seconds (Vision §5.4.2)."""
+    while True:
+        time.sleep(3.0)
+        if not ser:
+            continue
+        try:
+            send(INA219, force=True, track=False)
+        except Exception:
+            pass
+
+if ser:
+    threading.Thread(target=serial_reader, daemon=True).start()
+    threading.Thread(target=battery_poller, daemon=True).start()
+
 app = Flask(__name__, static_folder="static")
 
 @app.get("/")
@@ -56,6 +146,13 @@ def index(): return send_from_directory("static", "index.html")
 
 @app.get("/api/status")
 def status(): return jsonify(estopped=estopped, last_cmd=last_cmd, max_speed=args.max_speed, mock=args.mock)
+
+@app.get("/api/context")
+def context():
+    """Live Context Monitor snapshot for the dashboard / future scheduler."""
+    snap = context_monitor.collect(battery=dict(battery))
+    snap["mock"] = args.mock
+    return jsonify(snap)
 
 @app.post("/api/drive")
 def drive():
@@ -80,7 +177,7 @@ def stop():
 @app.post("/api/estop")
 def estop():
     global estopped, deadline
-    estopped, deadline = True, 0.0     
+    estopped, deadline = True, 0.0
     ok = True
     for _ in range(3):
         try: send(STOP, force=True)

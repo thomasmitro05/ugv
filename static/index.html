@@ -3,11 +3,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Robot Monitor</title>
 <style>
-  body{font:16px system-ui,sans-serif;max-width:400px;margin:16px auto;padding:0 12px}
-  h1{font-size:20px;display:flex;justify-content:space-between;align-items:center}
+  body{font:16px system-ui,sans-serif;max-width:420px;margin:16px auto;padding:0 12px}
+  h1{font-size:20px;display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
   #status{font-size:14px;padding:3px 12px;border:1.5px solid #333;border-radius:999px}
   button{font:inherit;border:1.5px solid #333;border-radius:8px;background:#fff;touch-action:none;user-select:none}
   button.on{background:#7ba0b5}
+  .tabs{display:flex;gap:0;margin:8px 0 16px;border-bottom:1.5px solid #333}
+  .tabs button{flex:1;border:none;border-bottom:3px solid transparent;border-radius:0;padding:10px;background:transparent;margin-bottom:-1.5px}
+  .tabs button.on{border-bottom-color:#333;font-weight:700}
+  .panel{display:none}
+  .panel.on{display:block}
   .pad{display:grid;grid-template-columns:repeat(3,80px);grid-auto-rows:64px;gap:8px;justify-content:center;margin:20px 0}
   .pad button{font-size:22px}
   #f{grid-column:2;grid-row:1}#l{grid-column:1;grid-row:2}#r{grid-column:3;grid-row:2}#b{grid-column:2;grid-row:3}
@@ -19,8 +24,23 @@
   #rearm{width:100%;padding:10px;margin-top:8px;display:none}
   #msg{color:#c0392b;font-weight:600;min-height:1.4em}
   small{color:#666;word-break:break-all}
+  .metric{display:flex;justify-content:space-between;align-items:baseline;padding:10px 0;border-bottom:1px solid #ddd}
+  .metric:last-child{border-bottom:none}
+  .metric .label{color:#444}
+  .metric .value{font-variant-numeric:tabular-nums;font-weight:600}
+  .section{margin:18px 0 6px;font-size:13px;letter-spacing:.04em;text-transform:uppercase;color:#666}
+  .bar{height:8px;background:#e8e8e8;border-radius:4px;margin-top:6px;overflow:hidden}
+  .bar > i{display:block;height:100%;background:#7ba0b5;width:0}
+  .bar.warn > i{background:#c0392b}
+  #ctx-age{color:#666;font-size:13px;margin-top:12px}
 </style></head><body>
 <h1>Robot Monitor <span id="status">...</span></h1>
+<nav class="tabs">
+  <button type="button" data-tab="drive" class="on">Drive</button>
+  <button type="button" data-tab="context">Context</button>
+</nav>
+
+<section id="panel-drive" class="panel on">
 <div id="msg"></div>
 <div class="pad">
   <button id="fl" data-d="forward_left">&#8598;</button>
@@ -41,12 +61,41 @@
 <button id="estop">EMERGENCY STOP</button>
 <button id="rearm">Restart (re-arm) after E-STOP</button>
 <p><small>Hold a button or W/A/S/D to move. Space = emergency stop.<br>Last command: <span id="last">-</span></small></p>
+</section>
+
+<section id="panel-context" class="panel">
+  <div class="section">Compute (local Pi)</div>
+  <div class="metric"><span class="label">CPU</span><span class="value" id="c-cpu">—</span></div>
+  <div class="bar" id="bar-cpu"><i></i></div>
+  <div class="metric"><span class="label">Memory</span><span class="value" id="c-mem">—</span></div>
+  <div class="bar" id="bar-mem"><i></i></div>
+  <div class="metric"><span class="label">GPU</span><span class="value" id="c-gpu">—</span></div>
+
+  <div class="section">Battery</div>
+  <div class="metric"><span class="label">Level</span><span class="value" id="c-batt">—</span></div>
+  <div class="bar" id="bar-batt"><i></i></div>
+  <div class="metric"><span class="label">Voltage / current</span><span class="value" id="c-batt-detail">—</span></div>
+
+  <div class="section">Network</div>
+  <div class="metric"><span class="label">Connectivity</span><span class="value" id="c-net">—</span></div>
+  <div class="metric"><span class="label">Edge latency</span><span class="value" id="c-edge">—</span></div>
+  <div class="metric"><span class="label">Cloud latency</span><span class="value" id="c-cloud">—</span></div>
+  <div class="metric"><span class="label">Bandwidth (link)</span><span class="value" id="c-bw">—</span></div>
+  <p id="ctx-age">Waiting for first sample…</p>
+</section>
 
 <script>
 const $ = id => document.getElementById(id);
-let estopped = false, dir = null, timer = null, speed = 0.1;
+let estopped = false, dir = null, timer = null, speed = 0.1, tab = 'drive';
 const post = (p, b) => fetch('/api/' + p, {method:'POST', keepalive:true,
   headers:{'Content-Type':'application/json'}, body:JSON.stringify(b || {})}).then(r => r.json());
+
+document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => {
+  tab = b.dataset.tab;
+  document.querySelectorAll('[data-tab]').forEach(x => x.classList.toggle('on', x === b));
+  document.querySelectorAll('.panel').forEach(p => p.classList.toggle('on', p.id === 'panel-' + tab));
+  if (tab !== 'drive') halt();
+});
 
 function render() {
   $('status').textContent = estopped ? 'Stopped (E-STOP)' : 'Running';
@@ -60,10 +109,10 @@ function send() {
     .catch(() => { halt(false); $('msg').textContent = 'Lost connection to the Pi'; });
 }
 function go(d) {
-  if (estopped || dir === d) return;
+  if (estopped || dir === d || tab !== 'drive') return;
   halt(false); dir = d; $('msg').textContent = '';
   document.querySelector('[data-d=' + d + ']').classList.add('on');
-  send(); timer = setInterval(send, 150);   // firmware needs repeated commands (3 s heartbeat)
+  send(); timer = setInterval(send, 150);
 }
 function halt(notify = true) {
   clearInterval(timer); timer = null;
@@ -97,10 +146,71 @@ document.addEventListener('keydown', e => {
 });
 document.addEventListener('keyup', e => { if (KEYS[e.key.toLowerCase()] === dir) halt(); });
 
+function setBar(id, pct, warnAt) {
+  const el = $(id);
+  const v = pct == null ? 0 : Math.max(0, Math.min(100, pct));
+  el.querySelector('i').style.width = v + '%';
+  el.classList.toggle('warn', warnAt != null && pct != null && pct >= warnAt);
+}
+function fmt(v, unit, digits) {
+  if (v == null || Number.isNaN(v)) return '—';
+  return (digits != null ? Number(v).toFixed(digits) : v) + (unit || '');
+}
+function renderContext(c) {
+  const cpu = c.cpu && c.cpu.percent;
+  $('c-cpu').textContent = fmt(cpu, '%', 1);
+  setBar('bar-cpu', cpu, 85);
+
+  const mem = c.memory || {};
+  $('c-mem').textContent = mem.percent == null ? '—'
+    : mem.percent.toFixed(1) + '%  (' + mem.used_mb + ' / ' + mem.total_mb + ' MB)';
+  setBar('bar-mem', mem.percent, 90);
+
+  const gpu = c.gpu || {};
+  if (!gpu.available) $('c-gpu').textContent = 'not available';
+  else {
+    const bits = [];
+    if (gpu.temp_c != null) bits.push(gpu.temp_c.toFixed(1) + ' °C');
+    if (gpu.mem_mb != null) bits.push(gpu.mem_mb + ' MB');
+    if (gpu.utilization_percent != null) bits.push(gpu.utilization_percent + '% util');
+    $('c-gpu').textContent = bits.join(' · ') || 'present';
+  }
+
+  const b = c.battery || {};
+  $('c-batt').textContent = b.percent == null ? 'waiting for ESP32…' : b.percent.toFixed(1) + '%';
+  setBar('bar-batt', b.percent, null);
+  if (b.percent != null && b.percent <= 20) $('bar-batt').classList.add('warn');
+  const detail = [];
+  if (b.voltage_v != null) detail.push(b.voltage_v.toFixed(2) + ' V');
+  if (b.current_a != null) detail.push(b.current_a.toFixed(2) + ' A');
+  if (b.power_w != null) detail.push(b.power_w.toFixed(2) + ' W');
+  $('c-batt-detail').textContent = detail.length ? detail.join(' · ') : '—';
+
+  const n = c.network || {};
+  $('c-net').textContent = n.connected ? 'online' : 'offline';
+  $('c-edge').textContent = n.edge_latency_ms == null
+    ? (n.edge_host ? n.edge_host + ' unreachable' : 'no gateway')
+    : n.edge_latency_ms.toFixed(1) + ' ms' + (n.edge_host ? ' → ' + n.edge_host : '');
+  $('c-cloud').textContent = n.cloud_latency_ms == null
+    ? 'unreachable'
+    : n.cloud_latency_ms.toFixed(1) + ' ms → ' + (n.cloud_host || '8.8.8.8');
+  $('c-bw').textContent = n.bandwidth_mbps == null ? '—' : n.bandwidth_mbps + ' Mbps';
+  $('ctx-age').textContent = 'Updated ' + new Date((c.ts || 0) * 1000).toLocaleTimeString()
+    + (c.hostname ? ' · ' + c.hostname : '')
+    + (c.mock ? ' · mock' : '');
+}
+
 setInterval(async () => {
   try { const s = await (await fetch('/api/status')).json();
         estopped = s.estopped; $('last').textContent = s.last_cmd ? JSON.stringify(s.last_cmd) : '-'; render(); }
   catch (e) { $('status').textContent = 'Pi unreachable'; halt(false); }
 }, 500);
+
+setInterval(async () => {
+  if (tab !== 'context') return;
+  try { renderContext(await (await fetch('/api/context')).json()); }
+  catch (e) { $('ctx-age').textContent = 'Context monitor unreachable'; }
+}, 1000);
+
 render();
 </script></body></html>
