@@ -167,16 +167,32 @@ def wifi_bitrate_mbps() -> Optional[float]:
     return None
 
 
-def network_info(cloud_host: str = "8.8.8.8") -> dict[str, Any]:
-    edge_host = default_gateway()
-    edge_lat = ping_ms(edge_host) if edge_host else None
-    cloud_lat = ping_ms(cloud_host)
+def network_info() -> dict[str, Any]:
+    """Tier naming for this project: Edge=Pi, Local=nearby PC, Cloud=provider.
+
+    Edge is a self-check on the Pi. Local/Cloud stay placeholders until hosts exist.
+    """
+    edge_lat = ping_ms("127.0.0.1")
     return {
-        "connected": edge_lat is not None or cloud_lat is not None,
-        "edge_host": edge_host,
-        "edge_latency_ms": edge_lat,
-        "cloud_host": cloud_host,
-        "cloud_latency_ms": cloud_lat,
+        "connected": edge_lat is not None,
+        "edge": {
+            "role": "pi_self",
+            "host": "127.0.0.1",
+            "latency_ms": edge_lat,
+            "status": "ok" if edge_lat is not None else "unreachable",
+        },
+        "local": {
+            "role": "nearby_computer",
+            "host": None,
+            "latency_ms": None,
+            "status": "placeholder",
+        },
+        "cloud": {
+            "role": "cloud_provider",
+            "host": None,
+            "latency_ms": None,
+            "status": "placeholder",
+        },
         "bandwidth_mbps": wifi_bitrate_mbps(),
     }
 

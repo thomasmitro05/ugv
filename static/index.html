@@ -64,7 +64,7 @@
 </section>
 
 <section id="panel-context" class="panel">
-  <div class="section">Compute (local Pi)</div>
+  <div class="section">Compute (edge · Pi)</div>
   <div class="metric"><span class="label">CPU</span><span class="value" id="c-cpu">—</span></div>
   <div class="bar" id="bar-cpu"><i></i></div>
   <div class="metric"><span class="label">Memory</span><span class="value" id="c-mem">—</span></div>
@@ -77,10 +77,10 @@
   <div class="metric"><span class="label">Voltage / current</span><span class="value" id="c-batt-detail">—</span></div>
 
   <div class="section">Network</div>
-  <div class="metric"><span class="label">Connectivity</span><span class="value" id="c-net">—</span></div>
-  <div class="metric"><span class="label">Edge latency</span><span class="value" id="c-edge">—</span></div>
-  <div class="metric"><span class="label">Cloud latency</span><span class="value" id="c-cloud">—</span></div>
-  <div class="metric"><span class="label">Bandwidth (link)</span><span class="value" id="c-bw">—</span></div>
+  <div class="metric"><span class="label">Edge (Pi self-check)</span><span class="value" id="c-edge">—</span></div>
+  <div class="metric"><span class="label">Local (nearby PC)</span><span class="value" id="c-local">placeholder</span></div>
+  <div class="metric"><span class="label">Cloud</span><span class="value" id="c-cloud">placeholder</span></div>
+  <div class="metric"><span class="label">Link bandwidth</span><span class="value" id="c-bw">—</span></div>
   <p id="ctx-age">Waiting for first sample…</p>
 </section>
 
@@ -184,16 +184,22 @@ function renderContext(c) {
   if (b.voltage_v != null) detail.push(b.voltage_v.toFixed(2) + ' V');
   if (b.current_a != null) detail.push(b.current_a.toFixed(2) + ' A');
   if (b.power_w != null) detail.push(b.power_w.toFixed(2) + ' W');
+  if (!detail.length && c.last_rx) detail.push('rx seen, no voltage yet');
   $('c-batt-detail').textContent = detail.length ? detail.join(' · ') : '—';
 
   const n = c.network || {};
-  $('c-net').textContent = n.connected ? 'online' : 'offline';
-  $('c-edge').textContent = n.edge_latency_ms == null
-    ? (n.edge_host ? n.edge_host + ' unreachable' : 'no gateway')
-    : n.edge_latency_ms.toFixed(1) + ' ms' + (n.edge_host ? ' → ' + n.edge_host : '');
-  $('c-cloud').textContent = n.cloud_latency_ms == null
-    ? 'unreachable'
-    : n.cloud_latency_ms.toFixed(1) + ' ms → ' + (n.cloud_host || '8.8.8.8');
+  const edge = n.edge || {};
+  const local = n.local || {};
+  const cloud = n.cloud || {};
+  $('c-edge').textContent = edge.latency_ms == null
+    ? (edge.status || '—')
+    : edge.latency_ms.toFixed(1) + ' ms (loopback)';
+  $('c-local').textContent = local.status === 'placeholder'
+    ? 'placeholder'
+    : (local.latency_ms == null ? (local.status || '—') : local.latency_ms.toFixed(1) + ' ms');
+  $('c-cloud').textContent = cloud.status === 'placeholder'
+    ? 'placeholder'
+    : (cloud.latency_ms == null ? (cloud.status || '—') : cloud.latency_ms.toFixed(1) + ' ms');
   $('c-bw').textContent = n.bandwidth_mbps == null ? '—' : n.bandwidth_mbps + ' Mbps';
   $('ctx-age').textContent = 'Updated ' + new Date((c.ts || 0) * 1000).toLocaleTimeString()
     + (c.hostname ? ' · ' + c.hostname : '')

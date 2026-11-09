@@ -19,7 +19,8 @@ TURN = 0.4
 DIRS = {"forward": (1, 1), "backward": (-1, -1), "left": (-1, 1), "right": (1, -1),
         "forward_left": (TURN, 1), "forward_right": (1, TURN),
         "backward_left": (-TURN, -1), "backward_right": (-1, -TURN)}
-INA219 = {"T": 70}   # Waveshare: voltage / current / power
+INA219 = {"T": 70}          # Waveshare INA219 voltage/current/power
+BASE_FEEDBACK = {"T": 130}  # one-shot chassis feedback (includes battery "v")
 
 ser = None
 if not args.mock:
@@ -32,6 +33,7 @@ lock = threading.Lock()
 estopped = False
 deadline = 0.0
 last_cmd = None
+last_rx = None   # last JSON line from ESP32 (debug)
 battery = {
     "voltage_v": None,
     "current_a": None,
@@ -41,21 +43,36 @@ battery = {
 }
 
 
+def _normalize_voltage(raw):
+    """Chassis feedback often sends centivolts (1166 → 11.66 V); INA219 may send volts."""
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if v > 50:          # e.g. 1166 or 1225
+        v = v / 100.0
+    if 8.0 <= v <= 13.5:
+        return v
+    return None
+
+
 def _update_battery(msg, source):
-    """Parse INA219 (T:70) or chassis feedback (T:1001) for pack voltage."""
-    if not isinstance(msg, dict) or msg.get("T") not in (70, 1001):
+    """Parse INA219 (T:70) or chassis feedback (T:1001 / reply to T:130)."""
+    global last_rx
+    if not isinstance(msg, dict):
+        return
+    last_rx = msg
+    if msg.get("T") not in (70, 1001):
         return
     volts = None
     for key in ("v", "V", "voltage", "volt"):
         if key in msg and msg[key] is not None:
-            try:
-                volts = float(msg[key])
+            volts = _normalize_voltage(msg[key])
+            if volts is not None:
                 break
-            except (TypeError, ValueError):
-                pass
-    if volts is None or not (8.0 <= volts <= 13.5):
+    if volts is None:
         return
-    cur = msg.get("c", msg.get("C", msg.get("current")))
+    cur = msg.get("i", msg.get("c", msg.get("C", msg.get("current"))))
     pwr = msg.get("p", msg.get("P", msg.get("power")))
     try:
         cur = float(cur) if cur is not None else None
@@ -125,12 +142,14 @@ def serial_reader():
 
 
 def battery_poller():
-    """Ask the ESP32 for INA219 info every few seconds (Vision §5.4.2)."""
+    """Poll chassis feedback + INA219 every few seconds (Vision §5.4.2)."""
     while True:
-        time.sleep(3.0)
+        time.sleep(2.0)
         if not ser:
             continue
         try:
+            send(BASE_FEEDBACK, force=True, track=False)
+            time.sleep(0.15)
             send(INA219, force=True, track=False)
         except Exception:
             pass
@@ -152,6 +171,7 @@ def context():
     """Live Context Monitor snapshot for the dashboard / future scheduler."""
     snap = context_monitor.collect(battery=dict(battery))
     snap["mock"] = args.mock
+    snap["last_rx"] = last_rx
     return jsonify(snap)
 
 @app.post("/api/drive")
