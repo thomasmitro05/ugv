@@ -70,7 +70,8 @@ to see boxes. Manual drive or E-stop cancels Auto. Cruise speed defaults to
 - **Auto:** Start Auto on the Drive tab for Edge YOLO reactive driving.
 - **Move:** hold an arrow button (or W/A/S/D / arrow keys). Release to stop.
   Left and right spin the robot in place.
-- **Speed:** pick Slow (0.1 m/s), Middle (0.2) or Fast (0.3) before moving.
+- **Speed:** use the slider for any speed up to `--max-speed`, or Slow / Middle / Fast
+  presets (0.1 / 0.2 / 0.3). Auto uses this as its cruise speed.
 - **Stop:** the Stop button sends a zero-speed command.
 - **Emergency stop:** press the red button or the Space bar. The robot stops
   and the drive buttons lock. Press "Restart (re-arm)" to unlock them.

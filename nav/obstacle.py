@@ -18,9 +18,14 @@ class NavCommand:
 class ObstacleNavigator:
     """Go straight when clear; turn/stop when a large nearby box is in view."""
 
-    def __init__(self, cruise_speed: float = 0.12, max_speed: float = 0.15):
+    def __init__(self, cruise_speed: float = 0.12, max_speed: float = 0.3):
         self.cruise_speed = cruise_speed
         self.max_speed = max_speed
+
+    def set_speeds(self, cruise_speed: float, max_speed: Optional[float] = None):
+        if max_speed is not None:
+            self.max_speed = max(0.05, float(max_speed))
+        self.cruise_speed = max(0.0, min(float(cruise_speed), self.max_speed))
 
     def compute(self, detections: Sequence[Detection], frame_w: int, frame_h: int) -> NavCommand:
         if frame_w <= 0 or frame_h <= 0:
@@ -39,7 +44,7 @@ class ObstacleNavigator:
         if score >= 0.18:
             if abs(nx) < 0.15:
                 return NavCommand(0.0, 0.0, f"stop — {d.cls} ahead", info)
-            spin = min(self.max_speed, 0.12)
+            spin = min(self.max_speed, max(0.08, self.cruise_speed * 0.8))
             if nx < 0:
                 return NavCommand(spin, -spin, f"spin right — {d.cls}", info)
             return NavCommand(-spin, spin, f"spin left — {d.cls}", info)

@@ -18,7 +18,11 @@
   #f{grid-column:2;grid-row:1}#l{grid-column:1;grid-row:2}#r{grid-column:3;grid-row:2}#b{grid-column:2;grid-row:3}
   #fl{grid-column:1;grid-row:1}#fr{grid-column:3;grid-row:1}#bl{grid-column:1;grid-row:3}#br{grid-column:3;grid-row:3}
   #stop{grid-column:2;grid-row:2;font-size:15px}
-  .speeds{display:flex;gap:8px;justify-content:center}
+  .speed-box{margin:4px 0 8px}
+  .speed-top{display:flex;justify-content:space-between;align-items:baseline;font-size:14px;margin-bottom:4px}
+  #speed-val{font-variant-numeric:tabular-nums;font-weight:600}
+  #speed{width:100%;accent-color:#7ba0b5}
+  .speeds{display:flex;gap:8px;justify-content:center;margin-top:8px}
   .speeds button{flex:1;padding:8px}
   #estop{width:100%;height:90px;font-size:26px;font-weight:800;background:#f2c9c5;border:3px solid #c0392b;margin-top:20px}
   #rearm{width:100%;padding:10px;margin-top:8px;display:none}
@@ -69,6 +73,11 @@
   <button id="b" data-d="backward">&#9660;</button>
   <button id="br" data-d="backward_right">&#8600;</button>
 </div>
+<div class="section">Speed</div>
+<div class="speed-box">
+  <div class="speed-top"><span>Custom</span><span id="speed-val">0.10 m/s</span></div>
+  <input type="range" id="speed" min="0.05" max="0.3" step="0.01" value="0.1">
+</div>
 <div class="speeds">
   <button data-s="0.1" class="on">Slow</button>
   <button data-s="0.2">Middle</button>
@@ -113,11 +122,23 @@
 
 <script>
 const $ = id => document.getElementById(id);
-let estopped = false, dir = null, timer = null, speed = 0.1, tab = 'drive';
+let estopped = false, dir = null, timer = null, speed = 0.1, tab = 'drive', maxSpeed = 0.3;
 let driveCamOn = localStorage.getItem('driveCamOn') === '1';
 let autoOn = false;
 const post = (p, b) => fetch('/api/' + p, {method:'POST', keepalive:true,
   headers:{'Content-Type':'application/json'}, body:JSON.stringify(b || {})}).then(r => r.json());
+
+function near(a, b) { return Math.abs(a - b) < 0.001; }
+function setSpeed(v, fromPreset) {
+  speed = Math.max(0.05, Math.min(maxSpeed, +v));
+  $('speed').max = String(maxSpeed);
+  $('speed').value = String(speed);
+  $('speed-val').textContent = speed.toFixed(2) + ' m/s';
+  document.querySelectorAll('[data-s]').forEach(b => {
+    b.classList.toggle('on', near(+b.dataset.s, speed));
+  });
+  if (autoOn) post('auto/speed', {speed: speed}).catch(() => {});
+}
 
 function streamUrl() { return '/api/camera/stream?' + Date.now(); }
 function setImgStream(img, on) {
@@ -176,7 +197,7 @@ function renderAuto(a) {
     return;
   }
   if (!autoOn) {
-    $('auto-info').textContent = 'Auto idle — creeps forward, turns/stops for detected obstacles.';
+    $('auto-info').textContent = 'Auto idle — uses dashboard speed as cruise; AI may slow/turn/stop for obstacles.';
     return;
   }
   const ms = a.inference_ms != null ? a.inference_ms + ' ms' : '—';
@@ -217,7 +238,7 @@ async function estop() {
 $('auto-start').onclick = async () => {
   $('auto-info').textContent = 'Loading YOLO / starting Auto…';
   try {
-    const r = await post('auto/start');
+    const r = await post('auto/start', {speed: speed});
     renderAuto(r);
     if (!r.ok) $('msg').textContent = r.error || r.message || 'Auto start failed';
     else { $('msg').textContent = ''; if (!driveCamOn) { driveCamOn = true; localStorage.setItem('driveCamOn','1'); renderDriveCamToggle(); syncCameraStreams(); } }
@@ -232,10 +253,8 @@ document.querySelectorAll('[data-d]').forEach(b => {
   b.addEventListener('pointerdown', e => { b.setPointerCapture(e.pointerId); go(b.dataset.d); });
   ['pointerup','pointercancel','lostpointercapture'].forEach(ev => b.addEventListener(ev, () => halt()));
 });
-document.querySelectorAll('[data-s]').forEach(b => b.onclick = () => {
-  speed = +b.dataset.s;
-  document.querySelectorAll('[data-s]').forEach(x => x.classList.toggle('on', x === b));
-});
+document.querySelectorAll('[data-s]').forEach(b => b.onclick = () => setSpeed(+b.dataset.s, true));
+$('speed').oninput = () => setSpeed($('speed').value, false);
 $('stop').onclick = () => { halt(false); post('stop'); autoOn = false; renderAuto({running:false}); };
 $('estop').onclick = estop;
 $('rearm').onclick = async () => { await post('rearm'); estopped = false; $('msg').textContent = ''; render(); };
@@ -311,6 +330,11 @@ function renderContext(c) {
 setInterval(async () => {
   try { const s = await (await fetch('/api/status')).json();
         estopped = s.estopped; $('last').textContent = s.last_cmd ? JSON.stringify(s.last_cmd) : '-';
+        if (s.max_speed && s.max_speed !== maxSpeed) {
+          maxSpeed = s.max_speed;
+          $('speed').max = String(maxSpeed);
+          if (speed > maxSpeed) setSpeed(maxSpeed, false);
+        }
         renderAuto(s.auto); render(); }
   catch (e) { $('status').textContent = 'Pi unreachable'; halt(false); }
 }, 500);
@@ -325,5 +349,6 @@ setInterval(refreshCameraStatus, 2000);
 
 renderDriveCamToggle();
 syncCameraStreams();
+setSpeed(speed, true);
 render();
 </script></body></html>

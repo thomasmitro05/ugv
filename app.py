@@ -190,7 +190,6 @@ if ser:
     threading.Thread(target=serial_reader, daemon=True).start()
     threading.Thread(target=battery_poller, daemon=True).start()
 
-auto_cap = min(args.auto_speed, args.max_speed)
 auto = Autonomy(
     camera=cam,
     send_cmd=lambda msg: send(msg, force=False, track=True),
@@ -198,8 +197,8 @@ auto = Autonomy(
     set_deadline=set_deadline,
     speed_cmd=speed_cmd,
     stop_cmd=STOP,
-    cruise_speed=auto_cap,
-    max_speed=auto_cap,
+    cruise_speed=min(args.auto_speed, args.max_speed),
+    max_speed=args.max_speed,
     model_name=args.yolo_model,
 )
 cam.set_annotator(auto.annotate)
@@ -261,12 +260,30 @@ def auto_status():
 def auto_start():
     if estopped:
         return jsonify(ok=False, error="E-STOP active - press Restart"), 409
-    ok, msg = auto.start()
+    b = request.get_json(silent=True) or {}
+    cruise = None
+    if "speed" in b:
+        try:
+            cruise = max(0.0, min(float(b["speed"]), args.max_speed))
+        except (TypeError, ValueError):
+            return jsonify(ok=False, error="bad speed"), 400
+    ok, msg = auto.start(cruise_speed=cruise)
     return jsonify(ok=ok, message=msg, **auto.status()), (200 if ok else 503)
 
 @app.post("/api/auto/stop")
 def auto_stop():
     auto.stop(send_stop=True)
+    return jsonify(ok=True, **auto.status())
+
+@app.post("/api/auto/speed")
+def auto_speed():
+    """Update Auto cruise speed from the dashboard slider (live while running)."""
+    b = request.get_json(silent=True) or {}
+    try:
+        s = max(0.0, min(float(b.get("speed", 0.1)), args.max_speed))
+    except (TypeError, ValueError):
+        return jsonify(ok=False, error="bad speed"), 400
+    auto.set_cruise_speed(s)
     return jsonify(ok=True, **auto.status())
 
 @app.post("/api/drive")

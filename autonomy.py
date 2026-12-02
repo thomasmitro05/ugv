@@ -19,7 +19,7 @@ class Autonomy:
         speed_cmd: Callable[[float, float], dict],
         stop_cmd: dict,
         cruise_speed: float = 0.12,
-        max_speed: float = 0.15,
+        max_speed: float = 0.3,
         model_name: str = "models/yolo11n.onnx",
         infer_hz: float = 2.5,
     ):
@@ -38,6 +38,11 @@ class Autonomy:
         self._last_cmd = NavCommand(0.0, 0.0, "idle")
         self._error: Optional[str] = None
         self.tier = "edge"
+        self.max_speed = max_speed
+
+    def set_cruise_speed(self, speed: float):
+        """Dashboard speed becomes Auto cruise default; nav may still slow/turn/stop."""
+        self.nav.set_speeds(speed, max_speed=self.max_speed)
 
     def status(self) -> dict[str, Any]:
         with self._lock:
@@ -52,6 +57,8 @@ class Autonomy:
                 "reason": cmd.reason,
                 "left": cmd.left,
                 "right": cmd.right,
+                "cruise_speed": self.nav.cruise_speed,
+                "max_speed": self.max_speed,
                 "detections": dets,
                 "detection_count": len(dets),
                 "error": self._error or self.yolo.error,
@@ -63,9 +70,11 @@ class Autonomy:
             reason = self._last_cmd.reason if self._running else ""
         return draw_detections(frame, dets, reason=reason)
 
-    def start(self) -> tuple[bool, str]:
+    def start(self, cruise_speed: Optional[float] = None) -> tuple[bool, str]:
         if self._is_estopped():
             return False, "E-STOP active — re-arm first"
+        if cruise_speed is not None:
+            self.set_cruise_speed(cruise_speed)
         if not self.camera.start():
             err = self.camera.status().get("error") or "camera unavailable"
             return False, err
