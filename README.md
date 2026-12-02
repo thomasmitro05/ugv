@@ -35,7 +35,8 @@ Override device with `--camera /dev/video0` if needed.
 
 ## Using the dashboard
 
-- **Camera:** open the Camera tab for the live USB video stream.
+- **Camera:** open the Camera tab for the live USB video stream, or use
+  **Show camera on Drive** to preview while driving (preference is saved).
 - **Move:** hold an arrow button (or W/A/S/D / arrow keys). Release to stop.
   Left and right spin the robot in place.
 - **Speed:** pick Slow (0.1 m/s), Middle (0.2) or Fast (0.3) before moving.

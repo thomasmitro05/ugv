@@ -33,9 +33,12 @@
   .bar > i{display:block;height:100%;background:#7ba0b5;width:0}
   .bar.warn > i{background:#c0392b}
   #ctx-age{color:#666;font-size:13px;margin-top:12px}
-  #cam-wrap{width:100%;background:#111;min-height:240px;display:flex;align-items:center;justify-content:center}
-  #cam{width:100%;display:block;background:#111}
+  .cam-wrap{width:100%;background:#111;min-height:180px;display:flex;align-items:center;justify-content:center;overflow:hidden}
+  .cam-wrap img{width:100%;display:block;background:#111}
   #cam-msg{color:#666;font-size:13px;margin-top:10px;min-height:1.4em}
+  #drive-cam{display:none;margin-bottom:12px}
+  #drive-cam.show{display:block}
+  #toggle-drive-cam{width:100%;padding:8px;margin-bottom:10px}
 </style></head><body>
 <h1>Robot Monitor <span id="status">...</span></h1>
 <nav class="tabs">
@@ -46,6 +49,10 @@
 
 <section id="panel-drive" class="panel on">
 <div id="msg"></div>
+<button type="button" id="toggle-drive-cam">Show camera on Drive</button>
+<div id="drive-cam">
+  <div class="cam-wrap"><img id="cam-drive" alt="Drive camera preview"></div>
+</div>
 <div class="pad">
   <button id="fl" data-d="forward_left">&#8598;</button>
   <button id="f" data-d="forward">&#9650;</button>
@@ -89,24 +96,35 @@
 </section>
 
 <section id="panel-camera" class="panel">
-  <div id="cam-wrap"><img id="cam" alt="Camera stream"></div>
+  <div class="cam-wrap"><img id="cam" alt="Camera stream"></div>
   <p id="cam-msg">Open this tab to start the stream.</p>
 </section>
 
 <script>
 const $ = id => document.getElementById(id);
 let estopped = false, dir = null, timer = null, speed = 0.1, tab = 'drive';
+let driveCamOn = localStorage.getItem('driveCamOn') === '1';
 const post = (p, b) => fetch('/api/' + p, {method:'POST', keepalive:true,
   headers:{'Content-Type':'application/json'}, body:JSON.stringify(b || {})}).then(r => r.json());
 
-function setCameraActive(on) {
-  const img = $('cam');
-  if (on) {
-    img.src = '/api/camera/stream?' + Date.now();
+function streamUrl() { return '/api/camera/stream?' + Date.now(); }
+function setImgStream(img, on) {
+  if (on) img.src = streamUrl();
+  else img.removeAttribute('src');
+}
+function renderDriveCamToggle() {
+  $('drive-cam').classList.toggle('show', driveCamOn);
+  $('toggle-drive-cam').textContent = driveCamOn ? 'Hide camera on Drive' : 'Show camera on Drive';
+  $('toggle-drive-cam').classList.toggle('on', driveCamOn);
+}
+function syncCameraStreams() {
+  const wantDrive = tab === 'drive' && driveCamOn;
+  const wantFull = tab === 'camera';
+  setImgStream($('cam-drive'), wantDrive);
+  setImgStream($('cam'), wantFull);
+  if (wantFull) {
     $('cam-msg').textContent = 'Connecting to camera…';
     refreshCameraStatus();
-  } else {
-    img.removeAttribute('src');
   }
 }
 async function refreshCameraStatus() {
@@ -120,12 +138,19 @@ async function refreshCameraStatus() {
   }
 }
 
+$('toggle-drive-cam').onclick = () => {
+  driveCamOn = !driveCamOn;
+  localStorage.setItem('driveCamOn', driveCamOn ? '1' : '0');
+  renderDriveCamToggle();
+  syncCameraStreams();
+};
+
 document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => {
   tab = b.dataset.tab;
   document.querySelectorAll('[data-tab]').forEach(x => x.classList.toggle('on', x === b));
   document.querySelectorAll('.panel').forEach(p => p.classList.toggle('on', p.id === 'panel-' + tab));
   if (tab !== 'drive') halt();
-  setCameraActive(tab === 'camera');
+  syncCameraStreams();
 });
 
 function render() {
@@ -251,5 +276,7 @@ setInterval(async () => {
 
 setInterval(refreshCameraStatus, 2000);
 
+renderDriveCamToggle();
+syncCameraStreams();
 render();
 </script></body></html>
