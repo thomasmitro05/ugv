@@ -33,11 +33,15 @@
   .bar > i{display:block;height:100%;background:#7ba0b5;width:0}
   .bar.warn > i{background:#c0392b}
   #ctx-age{color:#666;font-size:13px;margin-top:12px}
+  #cam-wrap{width:100%;background:#111;min-height:240px;display:flex;align-items:center;justify-content:center}
+  #cam{width:100%;display:block;background:#111}
+  #cam-msg{color:#666;font-size:13px;margin-top:10px;min-height:1.4em}
 </style></head><body>
 <h1>Robot Monitor <span id="status">...</span></h1>
 <nav class="tabs">
   <button type="button" data-tab="drive" class="on">Drive</button>
   <button type="button" data-tab="context">Context</button>
+  <button type="button" data-tab="camera">Camera</button>
 </nav>
 
 <section id="panel-drive" class="panel on">
@@ -84,17 +88,44 @@
   <p id="ctx-age">Waiting for first sample…</p>
 </section>
 
+<section id="panel-camera" class="panel">
+  <div id="cam-wrap"><img id="cam" alt="Camera stream"></div>
+  <p id="cam-msg">Open this tab to start the stream.</p>
+</section>
+
 <script>
 const $ = id => document.getElementById(id);
 let estopped = false, dir = null, timer = null, speed = 0.1, tab = 'drive';
 const post = (p, b) => fetch('/api/' + p, {method:'POST', keepalive:true,
   headers:{'Content-Type':'application/json'}, body:JSON.stringify(b || {})}).then(r => r.json());
 
+function setCameraActive(on) {
+  const img = $('cam');
+  if (on) {
+    img.src = '/api/camera/stream?' + Date.now();
+    $('cam-msg').textContent = 'Connecting to camera…';
+    refreshCameraStatus();
+  } else {
+    img.removeAttribute('src');
+  }
+}
+async function refreshCameraStatus() {
+  if (tab !== 'camera') return;
+  try {
+    const s = await (await fetch('/api/camera/status')).json();
+    if (s.ok) $('cam-msg').textContent = s.device + ' · ' + s.width + '×' + s.height + ' @ ' + s.fps + ' fps';
+    else $('cam-msg').textContent = s.error || 'Camera unavailable';
+  } catch (e) {
+    $('cam-msg').textContent = 'Camera status unreachable';
+  }
+}
+
 document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => {
   tab = b.dataset.tab;
   document.querySelectorAll('[data-tab]').forEach(x => x.classList.toggle('on', x === b));
   document.querySelectorAll('.panel').forEach(p => p.classList.toggle('on', p.id === 'panel-' + tab));
   if (tab !== 'drive') halt();
+  setCameraActive(tab === 'camera');
 });
 
 function render() {
@@ -217,6 +248,8 @@ setInterval(async () => {
   try { renderContext(await (await fetch('/api/context')).json()); }
   catch (e) { $('ctx-age').textContent = 'Context monitor unreachable'; }
 }, 1000);
+
+setInterval(refreshCameraStatus, 2000);
 
 render();
 </script></body></html>

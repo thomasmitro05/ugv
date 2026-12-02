@@ -4,9 +4,10 @@
    python app.py --port /dev/ttyAMA0    # force a port (or /dev/ttyUSB0 over USB)
 """
 import argparse, json, os, threading, time
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, Response, jsonify, request, send_from_directory
 
 import context_monitor
+from camera import Camera
 
 def default_uart():
     """Pi 5: /dev/serial0 is the debug header (ttyAMA10), not the 40-pin GPIO UART."""
@@ -28,7 +29,13 @@ p = argparse.ArgumentParser()
 p.add_argument("--port", default=default_uart())
 p.add_argument("--mock", action="store_true")
 p.add_argument("--max-speed", type=float, default=0.3)   # firmware allows 0.5 m/s
+p.add_argument("--camera", default="/dev/video0", help="USB camera V4L2 device")
+p.add_argument("--camera-width", type=int, default=640)
+p.add_argument("--camera-height", type=int, default=480)
+p.add_argument("--camera-fps", type=int, default=15)
 args = p.parse_args()
+
+cam = Camera(args.camera, args.camera_width, args.camera_height, args.camera_fps)
 
 def speed_cmd(l, r): return {"T": 1, "L": round(l, 3), "R": round(r, 3)}
 STOP = speed_cmd(0, 0)
@@ -190,6 +197,25 @@ def context():
     snap["mock"] = args.mock
     snap["last_rx"] = last_rx
     return jsonify(snap)
+
+@app.get("/api/camera/status")
+def camera_status():
+    st = cam.status()
+    st["mock"] = args.mock
+    return jsonify(st)
+
+@app.get("/api/camera/stream")
+def camera_stream():
+    """MJPEG stream for the Camera tab (USB UVC / IMX335)."""
+    if args.mock:
+        return jsonify(ok=False, error="camera disabled in --mock"), 503
+    if not cam.start():
+        return jsonify(ok=False, error=cam.status().get("error") or "camera unavailable"), 503
+    return Response(
+        cam.mjpeg_stream(),
+        mimetype="multipart/x-mixed-replace; boundary=frame",
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "no-cache"},
+    )
 
 @app.post("/api/drive")
 def drive():

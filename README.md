@@ -21,8 +21,21 @@ Options -> Serial Port: login shell No, hardware Yes), add your user to the
 `/boot/firmware/config.txt`. On a Pi 5, `/dev/serial0` is the debug header —
 use `/dev/ttyAMA0` (or just `python app.py`, which picks it automatically).
 
+## Camera (Waveshare IMX335 USB)
+
+UGV01’s recommended host camera is the **IMX335 5MP USB Camera (B)** — plug it
+into a Pi USB port (not CSI).
+
+    sudo apt install -y v4l-utils
+    v4l2-ctl --list-devices    # should show a USB camera and /dev/video*
+    # then run the app as usual; open the Camera tab
+
+Stream URL: `http://<pi-ip>:8000/api/camera/stream`  
+Override device with `--camera /dev/video0` if needed.
+
 ## Using the dashboard
 
+- **Camera:** open the Camera tab for the live USB video stream.
 - **Move:** hold an arrow button (or W/A/S/D / arrow keys). Release to stop.
   Left and right spin the robot in place.
 - **Speed:** pick Slow (0.1 m/s), Middle (0.2) or Fast (0.3) before moving.
