@@ -9,7 +9,8 @@ Waveshare UGV01's ESP32 over UART. Includes an emergency stop.
     source venv/bin/activate
     pip install -r requirements.txt
     python app.py --mock                 # no robot: commands are printed
-    python app.py --port /dev/serial0    # real ESP32 (use /dev/ttyUSB0 over USB)
+    python app.py                        # real ESP32 (auto-picks GPIO UART)
+    python app.py --port /dev/ttyAMA0    # Pi 5 GPIO UART (or /dev/ttyUSB0 over USB)
 
 Then open `http://<pi-ip>:8000` from a computer or phone on the same network.
 Find the Pi's address with `hostname -I`.
@@ -17,7 +18,8 @@ Find the Pi's address with `hostname -I`.
 For the real robot, first enable the UART (`sudo raspi-config` -> Interface
 Options -> Serial Port: login shell No, hardware Yes), add your user to the
 `dialout` group, and reboot. On a Pi 3, also add `dtoverlay=disable-bt` to
-`/boot/firmware/config.txt`.
+`/boot/firmware/config.txt`. On a Pi 5, `/dev/serial0` is the debug header —
+use `/dev/ttyAMA0` (or just `python app.py`, which picks it automatically).
 
 ## Using the dashboard
 

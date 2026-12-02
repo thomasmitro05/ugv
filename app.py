@@ -1,14 +1,31 @@
 """Robot dashboard backend (runs on the Pi).
    python app.py --mock                 # no robot attached, commands are only printed
-   python app.py --port /dev/serial0    # ESP32 on the Pi's 40-pin UART (or /dev/ttyUSB0 over USB)
+   python app.py                        # auto-picks GPIO UART (Pi 5: ttyAMA0, older: serial0)
+   python app.py --port /dev/ttyAMA0    # force a port (or /dev/ttyUSB0 over USB)
 """
-import argparse, json, threading, time
+import argparse, json, os, threading, time
 from flask import Flask, jsonify, request, send_from_directory
 
 import context_monitor
 
+def default_uart():
+    """Pi 5: /dev/serial0 is the debug header (ttyAMA10), not the 40-pin GPIO UART."""
+    serial0 = "/dev/serial0"
+    ttyama0 = "/dev/ttyAMA0"
+    if os.path.exists(serial0):
+        try:
+            target = os.path.realpath(serial0)
+        except OSError:
+            target = serial0
+        if "ttyAMA10" in target and os.path.exists(ttyama0):
+            return ttyama0
+        return serial0
+    if os.path.exists(ttyama0):
+        return ttyama0
+    return serial0
+
 p = argparse.ArgumentParser()
-p.add_argument("--port", default="/dev/serial0")
+p.add_argument("--port", default=default_uart())
 p.add_argument("--mock", action="store_true")
 p.add_argument("--max-speed", type=float, default=0.3)   # firmware allows 0.5 m/s
 args = p.parse_args()
