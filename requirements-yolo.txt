@@ -1,3 +1,3 @@
-# Install ONLY after a CPU/piwheels torch is present (see README / install_pi_yolo.sh).
-# Do not `pip install ultralytics` alone on a Pi — it may pull multi‑GB NVIDIA CUDA wheels.
-ultralytics
+# Pi-friendly Edge YOLO stack (NO PyTorch / NO NVIDIA CUDA).
+onnxruntime
+numpy

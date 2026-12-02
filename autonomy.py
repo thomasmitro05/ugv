@@ -20,7 +20,7 @@ class Autonomy:
         stop_cmd: dict,
         cruise_speed: float = 0.12,
         max_speed: float = 0.15,
-        model_name: str = "yolo11n.pt",
+        model_name: str = "models/yolo11n.onnx",
         infer_hz: float = 2.5,
     ):
         self.camera = camera

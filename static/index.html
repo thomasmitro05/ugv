@@ -221,7 +221,7 @@ $('auto-start').onclick = async () => {
     renderAuto(r);
     if (!r.ok) $('msg').textContent = r.error || r.message || 'Auto start failed';
     else { $('msg').textContent = ''; if (!driveCamOn) { driveCamOn = true; localStorage.setItem('driveCamOn','1'); renderDriveCamToggle(); syncCameraStreams(); } }
-  } catch (e) { $('auto-info').textContent = 'Auto start failed — is ultralytics installed?'; }
+  } catch (e) { $('auto-info').textContent = 'Auto start failed — run ./install_pi_yolo.sh on the Pi'; }
 };
 $('auto-stop').onclick = async () => {
   try { renderAuto(await post('auto/stop')); }

@@ -38,15 +38,26 @@ Override device with `--camera /dev/video0` if needed.
 Creeps forward when the view is clear; turns or stops when YOLO sees an
 obstacle (person, chair, etc.). This is **not** tape/maze navigation.
 
-**Do not** only run `pip install ultralytics` on the Pi — recent wheels can pull
-multi‑GB **NVIDIA CUDA** packages and fill the SD card. Use the Pi installer:
+Edge inference uses **ONNX Runtime** + `models/yolo11n.onnx` (no PyTorch). Do
+**not** `pip install ultralytics` / `torch` on the Pi — that pulls multi‑GB
+NVIDIA CUDA wheels and fills the SD card.
 
+If you already hit “No space left on device”:
+
+    cd ~/ugv
+    deactivate 2>/dev/null
+    rm -rf venv ~/.cache/pip
+    pip cache purge 2>/dev/null
+    df -h /
+
+Then pull and install:
+
+    git pull
+    python3 -m venv venv
+    source venv/bin/activate
     chmod +x install_pi_yolo.sh
     ./install_pi_yolo.sh
-    # first Start Auto downloads yolo11n.pt (needs internet once)
     python app.py --port /dev/ttyAMA0
-
-If you already hit “No space left”, recreate the venv first (see below).
 
 On the Drive tab: **Start Auto** / **Stop Auto**. Enable **Show camera on Drive**
 to see boxes. Manual drive or E-stop cancels Auto. Cruise speed defaults to

@@ -34,7 +34,7 @@ p.add_argument("--camera", default="/dev/video0", help="USB camera V4L2 device")
 p.add_argument("--camera-width", type=int, default=640)
 p.add_argument("--camera-height", type=int, default=480)
 p.add_argument("--camera-fps", type=int, default=15)
-p.add_argument("--yolo-model", default="yolo11n.pt", help="Ultralytics model for Edge Auto")
+p.add_argument("--yolo-model", default="models/yolo11n.onnx", help="ONNX YOLO model for Edge Auto")
 p.add_argument("--auto-speed", type=float, default=0.12, help="Auto cruise speed (m/s)")
 args = p.parse_args()
 
