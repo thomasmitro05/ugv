@@ -39,6 +39,11 @@
   #drive-cam{display:none;margin-bottom:12px}
   #drive-cam.show{display:block}
   #toggle-drive-cam{width:100%;padding:8px;margin-bottom:10px}
+  .auto-row{display:flex;gap:8px;margin:12px 0 4px}
+  .auto-row button{flex:1;padding:10px}
+  #auto-start{font-weight:700}
+  #auto-start.on{background:#d8f0e3}
+  #auto-info{color:#444;font-size:13px;min-height:2.6em;margin:0 0 8px}
 </style></head><body>
 <h1>Robot Monitor <span id="status">...</span></h1>
 <nav class="tabs">
@@ -69,9 +74,15 @@
   <button data-s="0.2">Middle</button>
   <button data-s="0.3">Fast</button>
 </div>
+<div class="section">Auto (Edge YOLO)</div>
+<div class="auto-row">
+  <button type="button" id="auto-start">Start Auto</button>
+  <button type="button" id="auto-stop">Stop Auto</button>
+</div>
+<p id="auto-info">Auto idle — creeps forward, turns/stops for detected obstacles.</p>
 <button id="estop">EMERGENCY STOP</button>
 <button id="rearm">Restart (re-arm) after E-STOP</button>
-<p><small>Hold a button or W/A/S/D to move. Space = emergency stop.<br>Last command: <span id="last">-</span></small></p>
+<p><small>Hold a button or W/A/S/D to move. Space = emergency stop. Manual drive cancels Auto.<br>Last command: <span id="last">-</span></small></p>
 </section>
 
 <section id="panel-context" class="panel">
@@ -104,6 +115,7 @@
 const $ = id => document.getElementById(id);
 let estopped = false, dir = null, timer = null, speed = 0.1, tab = 'drive';
 let driveCamOn = localStorage.getItem('driveCamOn') === '1';
+let autoOn = false;
 const post = (p, b) => fetch('/api/' + p, {method:'POST', keepalive:true,
   headers:{'Content-Type':'application/json'}, body:JSON.stringify(b || {})}).then(r => r.json());
 
@@ -153,9 +165,28 @@ document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => {
   syncCameraStreams();
 });
 
+function renderAuto(a) {
+  if (!a) return;
+  autoOn = !!a.running;
+  $('auto-start').classList.toggle('on', autoOn);
+  $('auto-start').disabled = estopped || autoOn;
+  $('auto-stop').disabled = !autoOn;
+  if (a.error && !autoOn) {
+    $('auto-info').textContent = a.error;
+    return;
+  }
+  if (!autoOn) {
+    $('auto-info').textContent = 'Auto idle — creeps forward, turns/stops for detected obstacles.';
+    return;
+  }
+  const ms = a.inference_ms != null ? a.inference_ms + ' ms' : '—';
+  $('auto-info').textContent = (a.reason || 'running')
+    + ' · ' + (a.detection_count || 0) + ' det · infer ' + ms
+    + ' · L/R ' + Number(a.left).toFixed(2) + '/' + Number(a.right).toFixed(2);
+}
 function render() {
-  $('status').textContent = estopped ? 'Stopped (E-STOP)' : 'Running';
-  $('status').style.background = estopped ? '#f2c9c5' : '#d8f0e3';
+  $('status').textContent = estopped ? 'Stopped (E-STOP)' : (autoOn ? 'Auto (Edge)' : 'Running');
+  $('status').style.background = estopped ? '#f2c9c5' : (autoOn ? '#cfe8ff' : '#d8f0e3');
   $('rearm').style.display = estopped ? 'block' : 'none';
   document.querySelectorAll('[data-d]').forEach(b => b.disabled = estopped);
 }
@@ -166,6 +197,7 @@ function send() {
 }
 function go(d) {
   if (estopped || dir === d || tab !== 'drive') return;
+  if (autoOn) post('auto/stop').catch(() => {});
   halt(false); dir = d; $('msg').textContent = '';
   document.querySelector('[data-d=' + d + ']').classList.add('on');
   send(); timer = setInterval(send, 150);
@@ -177,10 +209,24 @@ function halt(notify = true) {
   dir = null;
 }
 async function estop() {
-  halt(false); estopped = true; render();
+  halt(false); autoOn = false; estopped = true; render(); renderAuto({running:false});
   try { const r = await post('estop'); $('msg').textContent = r.ok ? '' : 'E-STOP NOT DELIVERED - CUT POWER!'; }
   catch (e) { $('msg').textContent = 'E-STOP NOT CONFIRMED - CANNOT REACH PI - CUT POWER!'; }
 }
+
+$('auto-start').onclick = async () => {
+  $('auto-info').textContent = 'Loading YOLO / starting Auto…';
+  try {
+    const r = await post('auto/start');
+    renderAuto(r);
+    if (!r.ok) $('msg').textContent = r.error || r.message || 'Auto start failed';
+    else { $('msg').textContent = ''; if (!driveCamOn) { driveCamOn = true; localStorage.setItem('driveCamOn','1'); renderDriveCamToggle(); syncCameraStreams(); } }
+  } catch (e) { $('auto-info').textContent = 'Auto start failed — is ultralytics installed?'; }
+};
+$('auto-stop').onclick = async () => {
+  try { renderAuto(await post('auto/stop')); }
+  catch (e) { $('auto-info').textContent = 'Auto stop failed'; }
+};
 
 document.querySelectorAll('[data-d]').forEach(b => {
   b.addEventListener('pointerdown', e => { b.setPointerCapture(e.pointerId); go(b.dataset.d); });
@@ -190,7 +236,7 @@ document.querySelectorAll('[data-s]').forEach(b => b.onclick = () => {
   speed = +b.dataset.s;
   document.querySelectorAll('[data-s]').forEach(x => x.classList.toggle('on', x === b));
 });
-$('stop').onclick = () => { halt(false); post('stop'); };
+$('stop').onclick = () => { halt(false); post('stop'); autoOn = false; renderAuto({running:false}); };
 $('estop').onclick = estop;
 $('rearm').onclick = async () => { await post('rearm'); estopped = false; $('msg').textContent = ''; render(); };
 window.onblur = () => halt();
@@ -264,7 +310,8 @@ function renderContext(c) {
 
 setInterval(async () => {
   try { const s = await (await fetch('/api/status')).json();
-        estopped = s.estopped; $('last').textContent = s.last_cmd ? JSON.stringify(s.last_cmd) : '-'; render(); }
+        estopped = s.estopped; $('last').textContent = s.last_cmd ? JSON.stringify(s.last_cmd) : '-';
+        renderAuto(s.auto); render(); }
   catch (e) { $('status').textContent = 'Pi unreachable'; halt(false); }
 }, 500);
 

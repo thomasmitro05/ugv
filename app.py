@@ -7,6 +7,7 @@ import argparse, json, os, threading, time
 from flask import Flask, Response, jsonify, request, send_from_directory
 
 import context_monitor
+from autonomy import Autonomy
 from camera import Camera
 
 def default_uart():
@@ -33,6 +34,8 @@ p.add_argument("--camera", default="/dev/video0", help="USB camera V4L2 device")
 p.add_argument("--camera-width", type=int, default=640)
 p.add_argument("--camera-height", type=int, default=480)
 p.add_argument("--camera-fps", type=int, default=15)
+p.add_argument("--yolo-model", default="yolo11n.pt", help="Ultralytics model for Edge Auto")
+p.add_argument("--auto-speed", type=float, default=0.12, help="Auto cruise speed (m/s)")
 args = p.parse_args()
 
 cam = Camera(args.camera, args.camera_width, args.camera_height, args.camera_fps)
@@ -127,6 +130,11 @@ def send(msg, force=False, track=True):
             ser.write(json.dumps(msg).encode() + b"\n")
 
 
+def set_deadline(t: float):
+    global deadline
+    deadline = t
+
+
 def watchdog():
     global deadline
     while True:
@@ -182,13 +190,34 @@ if ser:
     threading.Thread(target=serial_reader, daemon=True).start()
     threading.Thread(target=battery_poller, daemon=True).start()
 
+auto_cap = min(args.auto_speed, args.max_speed)
+auto = Autonomy(
+    camera=cam,
+    send_cmd=lambda msg: send(msg, force=False, track=True),
+    is_estopped=lambda: estopped,
+    set_deadline=set_deadline,
+    speed_cmd=speed_cmd,
+    stop_cmd=STOP,
+    cruise_speed=auto_cap,
+    max_speed=auto_cap,
+    model_name=args.yolo_model,
+)
+cam.set_annotator(auto.annotate)
+
 app = Flask(__name__, static_folder="static")
 
 @app.get("/")
 def index(): return send_from_directory("static", "index.html")
 
 @app.get("/api/status")
-def status(): return jsonify(estopped=estopped, last_cmd=last_cmd, max_speed=args.max_speed, mock=args.mock)
+def status():
+    return jsonify(
+        estopped=estopped,
+        last_cmd=last_cmd,
+        max_speed=args.max_speed,
+        mock=args.mock,
+        auto=auto.status(),
+    )
 
 @app.get("/api/context")
 def context():
@@ -196,6 +225,13 @@ def context():
     snap = context_monitor.collect(battery=dict(battery))
     snap["mock"] = args.mock
     snap["last_rx"] = last_rx
+    st = auto.status()
+    snap["inference"] = {
+        "tier": st["tier"],
+        "running": st["running"],
+        "inference_ms": st["inference_ms"],
+        "model": st["model"],
+    }
     return jsonify(snap)
 
 @app.get("/api/camera/status")
@@ -206,20 +242,38 @@ def camera_status():
 
 @app.get("/api/camera/stream")
 def camera_stream():
-    """MJPEG stream for the Camera tab (USB UVC / IMX335)."""
+    """MJPEG stream (boxes overlaid when Auto has detections)."""
     if args.mock:
         return jsonify(ok=False, error="camera disabled in --mock"), 503
     if not cam.start():
         return jsonify(ok=False, error=cam.status().get("error") or "camera unavailable"), 503
     return Response(
-        cam.mjpeg_stream(),
+        cam.mjpeg_stream(annotated=True),
         mimetype="multipart/x-mixed-replace; boundary=frame",
         headers={"Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "no-cache"},
     )
 
+@app.get("/api/auto/status")
+def auto_status():
+    return jsonify(auto.status())
+
+@app.post("/api/auto/start")
+def auto_start():
+    if estopped:
+        return jsonify(ok=False, error="E-STOP active - press Restart"), 409
+    ok, msg = auto.start()
+    return jsonify(ok=ok, message=msg, **auto.status()), (200 if ok else 503)
+
+@app.post("/api/auto/stop")
+def auto_stop():
+    auto.stop(send_stop=True)
+    return jsonify(ok=True, **auto.status())
+
 @app.post("/api/drive")
 def drive():
     global deadline
+    if auto.status()["running"]:
+        auto.stop(send_stop=False)
     b = request.get_json(silent=True) or {}
     if b.get("direction") not in DIRS: return jsonify(ok=False, error="bad direction"), 400
     s = max(0.0, min(float(b.get("speed", 0.1)), args.max_speed))
@@ -232,6 +286,7 @@ def drive():
 @app.post("/api/stop")
 def stop():
     global deadline
+    auto.stop(send_stop=False)
     deadline = 0.0
     try: send(STOP, force=True)
     except Exception as e: return jsonify(ok=False, error=str(e)), 500
@@ -240,6 +295,7 @@ def stop():
 @app.post("/api/estop")
 def estop():
     global estopped, deadline
+    auto.stop(send_stop=False)
     estopped, deadline = True, 0.0
     ok = True
     for _ in range(3):

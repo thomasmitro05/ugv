@@ -1,4 +1,4 @@
-"""USB camera capture + MJPEG frames for the dashboard Camera tab.
+"""USB camera capture + shared BGR/JPEG frames for dashboard + Edge YOLO.
 
 Target: Waveshare IMX335 5MP USB Camera (B) on /dev/video0 (UVC / V4L2).
 """
@@ -6,12 +6,14 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Any, Generator, Optional
+from typing import Any, Callable, Generator, Optional
 
 try:
     import cv2
 except ImportError:  # pragma: no cover
     cv2 = None
+
+Annotator = Callable[[Any], Any]
 
 
 class Camera:
@@ -23,10 +25,16 @@ class Camera:
         self._cap = None
         self._lock = threading.Lock()
         self._jpeg: Optional[bytes] = None
+        self._frame = None  # latest BGR ndarray
         self._thread: Optional[threading.Thread] = None
         self._running = False
         self._error: Optional[str] = None
         self._ok = False
+        self._annotator: Optional[Annotator] = None
+
+    def set_annotator(self, fn: Optional[Annotator]):
+        """Optional BGR→BGR hook used by the MJPEG stream (e.g. draw YOLO boxes)."""
+        self._annotator = fn
 
     def status(self) -> dict[str, Any]:
         return {
@@ -96,35 +104,48 @@ class Camera:
                 self._ok = False
                 time.sleep(0.2)
                 continue
-            ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 70])
-            if ok:
-                with self._lock:
-                    self._jpeg = buf.tobytes()
-                self._ok = True
-                self._error = None
+            with self._lock:
+                self._frame = frame
+            self._ok = True
+            self._error = None
             dt = time.monotonic() - t0
             if dt < period:
                 time.sleep(period - dt)
 
-    def get_jpeg(self) -> Optional[bytes]:
+    def get_frame(self):
+        """Copy of latest BGR frame, or None."""
         with self._lock:
-            return self._jpeg
+            if self._frame is None:
+                return None
+            return self._frame.copy()
 
-    def mjpeg_stream(self) -> Generator[bytes, None, None]:
+    def get_jpeg(self, annotated: bool = False) -> Optional[bytes]:
+        frame = self.get_frame()
+        if frame is None or cv2 is None:
+            return None
+        if annotated and self._annotator is not None:
+            try:
+                frame = self._annotator(frame)
+            except Exception:
+                pass
+        ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 70])
+        return buf.tobytes() if ok else None
+
+    def mjpeg_stream(self, annotated: bool = False) -> Generator[bytes, None, None]:
         if not self.start():
             return
         boundary = b"--frame"
         while self._running:
-            frame = self.get_jpeg()
-            if frame is None:
+            jpeg = self.get_jpeg(annotated=annotated)
+            if jpeg is None:
                 time.sleep(0.05)
                 continue
             yield (
                 boundary
                 + b"\r\nContent-Type: image/jpeg\r\nContent-Length: "
-                + str(len(frame)).encode()
+                + str(len(jpeg)).encode()
                 + b"\r\n\r\n"
-                + frame
+                + jpeg
                 + b"\r\n"
             )
             time.sleep(1.0 / self.fps)

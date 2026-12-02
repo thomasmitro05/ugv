@@ -33,10 +33,23 @@ into a Pi USB port (not CSI).
 Stream URL: `http://<pi-ip>:8000/api/camera/stream`  
 Override device with `--camera /dev/video0` if needed.
 
+## Auto (Edge YOLO obstacle avoidance)
+
+Creeps forward when the view is clear; turns or stops when YOLO sees an
+obstacle (person, chair, etc.). This is **not** tape/maze navigation.
+
+    pip install -r requirements.txt   # includes ultralytics; first Auto start downloads yolo11n.pt
+    python app.py --port /dev/ttyAMA0
+
+On the Drive tab: **Start Auto** / **Stop Auto**. Enable **Show camera on Drive**
+to see boxes. Manual drive or E-stop cancels Auto. Cruise speed defaults to
+`0.12` m/s (`--auto-speed`).
+
 ## Using the dashboard
 
 - **Camera:** open the Camera tab for the live USB video stream, or use
   **Show camera on Drive** to preview while driving (preference is saved).
+- **Auto:** Start Auto on the Drive tab for Edge YOLO reactive driving.
 - **Move:** hold an arrow button (or W/A/S/D / arrow keys). Release to stop.
   Left and right spin the robot in place.
 - **Speed:** pick Slow (0.1 m/s), Middle (0.2) or Fast (0.3) before moving.
