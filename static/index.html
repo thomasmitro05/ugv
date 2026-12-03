@@ -83,12 +83,12 @@
   <button data-s="0.2">Middle</button>
   <button data-s="0.3">Fast</button>
 </div>
-<div class="section">Auto (Edge depth + YOLO)</div>
+<div class="section">Auto (Edge depth)</div>
 <div class="auto-row">
   <button type="button" id="auto-start">Start Auto</button>
   <button type="button" id="auto-stop">Stop Auto</button>
 </div>
-<p id="auto-info">Auto idle — depth dodges nearby geometry; YOLO helps on known objects.</p>
+<p id="auto-info">Auto idle — depth dodges nearby geometry; backs up if too close to turn.</p>
 <button id="estop">EMERGENCY STOP</button>
 <button id="rearm">Restart (re-arm) after E-STOP</button>
 <p><small>Hold a button or W/A/S/D to move. Space = emergency stop. Manual drive cancels Auto.<br>Last command: <span id="last">-</span></small></p>
@@ -197,7 +197,7 @@ function renderAuto(a) {
     return;
   }
   if (!autoOn) {
-    $('auto-info').textContent = 'Auto idle — dashboard speed = cruise; depth+YOLO may slow/turn/stop.';
+    $('auto-info').textContent = 'Auto idle — dashboard speed = cruise; depth may slow/turn/backup.';
     return;
   }
   const ms = a.inference_ms != null ? a.inference_ms + ' ms' : '—';
@@ -237,7 +237,7 @@ async function estop() {
 }
 
 $('auto-start').onclick = async () => {
-  $('auto-info').textContent = 'Loading YOLO / starting Auto…';
+  $('auto-info').textContent = 'Loading depth / starting Auto…';
   try {
     const r = await post('auto/start', {speed: speed});
     renderAuto(r);

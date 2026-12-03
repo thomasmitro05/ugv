@@ -1,4 +1,4 @@
-"""USB camera capture + shared BGR/JPEG frames for dashboard + Edge YOLO.
+"""USB camera capture + shared BGR/JPEG frames for dashboard + Edge Auto.
 
 Target: Waveshare IMX335 5MP USB Camera (B) on /dev/video0 (UVC / V4L2).
 """

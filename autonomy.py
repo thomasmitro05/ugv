@@ -1,4 +1,8 @@
-"""Edge Auto loop: camera → depth+YOLO → obstacle nav → UART speeds."""
+"""Edge Auto loop: camera → depth → obstacle nav → UART speeds.
+
+YOLO stays available on the EdgeYOLO instance for future semantic tasks
+(follow / find) but is not loaded or run during reactive Auto.
+"""
 from __future__ import annotations
 
 import threading
@@ -23,7 +27,7 @@ class Autonomy:
         max_speed: float = 0.3,
         yolo_model: str = "models/yolo11n.onnx",
         depth_model: str = "models/depth_anything_v2_small.onnx",
-        infer_hz: float = 2.0,
+        infer_hz: float = 2.5,
     ):
         self.camera = camera
         self._send = send_cmd
@@ -31,6 +35,7 @@ class Autonomy:
         self._set_deadline = set_deadline
         self._speed_cmd = speed_cmd
         self._stop_cmd = stop_cmd
+        # Kept for future follow/find; unused by Auto nav today
         self.yolo = EdgeYOLO(model_name=yolo_model)
         self.depth = EdgeDepth(model_name=depth_model)
         self.nav = ObstacleNavigator(cruise_speed=cruise_speed, max_speed=max_speed)
@@ -44,48 +49,43 @@ class Autonomy:
         self.max_speed = max_speed
 
     def set_cruise_speed(self, speed: float):
-        """Dashboard speed becomes Auto cruise default; nav may still slow/turn/stop."""
+        """Dashboard speed becomes Auto cruise default; nav may still slow/turn/backup."""
         self.nav.set_speeds(speed, max_speed=self.max_speed)
 
     def status(self) -> dict[str, Any]:
         with self._lock:
             cmd = self._last_cmd
-            dets = [d.to_dict() for d in self.yolo.last_detections]
             depth = self.depth.last_info.to_dict() if self.depth.last_info else None
-            yolo_ms = self.yolo.last_inference_ms
             depth_ms = self.depth.last_inference_ms
-            total = None
-            if yolo_ms is not None or depth_ms is not None:
-                total = round((yolo_ms or 0) + (depth_ms or 0), 1)
             return {
                 "running": self._running,
                 "tier": self.tier,
+                "nav": "depth",
                 "model": self.yolo.model_name,
                 "depth_model": self.depth.model_name,
-                "model_ready": self.yolo.ready and self.depth.ready,
+                "model_ready": self.depth.ready,
                 "yolo_ready": self.yolo.ready,
                 "depth_ready": self.depth.ready,
-                "inference_ms": total,
-                "yolo_ms": yolo_ms,
+                "inference_ms": depth_ms,
+                "yolo_ms": None,
                 "depth_ms": depth_ms,
                 "reason": cmd.reason,
                 "left": cmd.left,
                 "right": cmd.right,
                 "cruise_speed": self.nav.cruise_speed,
                 "max_speed": self.max_speed,
-                "detections": dets,
-                "detection_count": len(dets),
+                "detections": [],
+                "detection_count": 0,
                 "depth": depth,
-                "error": self._error or self.yolo.error or self.depth.error,
+                "error": self._error or self.depth.error,
             }
 
     def annotate(self, frame):
         with self._lock:
-            dets = list(self.yolo.last_detections)
             depth_map = None if self.depth.last_depth is None else self.depth.last_depth.copy()
             reason = self._last_cmd.reason if self._running else ""
         out = draw_depth_overlay(frame, depth_map)
-        return draw_detections(out, dets, reason=reason)
+        return draw_detections(out, [], reason=reason)
 
     def start(self, cruise_speed: Optional[float] = None) -> tuple[bool, str]:
         if self._is_estopped():
@@ -95,8 +95,6 @@ class Autonomy:
         if not self.camera.start():
             err = self.camera.status().get("error") or "camera unavailable"
             return False, err
-        if not self.yolo.load():
-            return False, self.yolo.error or "YOLO failed to load"
         if not self.depth.load():
             return False, self.depth.error or "depth model failed to load"
         with self._lock:
@@ -107,7 +105,7 @@ class Autonomy:
             self._error = None
             self._thread = threading.Thread(target=self._loop, daemon=True)
             self._thread.start()
-        return True, "auto started (edge depth+yolo)"
+        return True, "auto started (edge depth)"
 
     def stop(self, send_stop: bool = True):
         with self._lock:
@@ -142,8 +140,7 @@ class Autonomy:
                     continue
                 h, w = frame.shape[:2]
                 depth_info = self.depth.predict(frame)
-                dets = self.yolo.predict(frame)
-                cmd = self.nav.compute(dets, w, h, depth=depth_info)
+                cmd = self.nav.compute(w, h, depth=depth_info)
                 with self._lock:
                     self._last_cmd = cmd
                 last_infer = now

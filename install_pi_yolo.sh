@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Raspberry Pi: Edge perception (YOLO + Depth Anything) via ONNX Runtime only.
+# Raspberry Pi: Edge perception via ONNX Runtime (depth for Auto nav; YOLO kept for later).
 set -euo pipefail
 cd "$(dirname "$0")"
 

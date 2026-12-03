@@ -33,35 +33,37 @@ into a Pi USB port (not CSI).
 Stream URL: `http://<pi-ip>:8000/api/camera/stream`  
 Override device with `--camera /dev/video0` if needed.
 
-## Auto (Edge depth + YOLO)
+## Auto (Edge depth)
 
-Creeps forward at the dashboard cruise speed; **depth** dodges generic nearby
-geometry (boxes, walls, cones-ish); **YOLO** still reacts to known COCO objects
-(person, chair, …). If something is too close to spin safely, Auto **reverses**
+Creeps forward at the dashboard cruise speed; **depth** dodges nearby geometry
+(boxes, walls, etc.). If something is too close to spin safely, Auto **reverses**
 (with a turn bias toward open space) then continues. Not tape/maze navigation.
 
-| Tier | Depth | Detector | Status |
-|------|--------|----------|--------|
-| Edge (Pi) | Depth Anything V2 Small ONNX | YOLO11n ONNX | **implemented** |
+**YOLO** stays in the repo for later semantic tasks (follow / find) but does
+**not** drive reactive Auto.
+
+| Tier | Depth (nav) | Detector (semantic, later) | Status |
+|------|-------------|----------------------------|--------|
+| Edge (Pi) | Depth Anything V2 Small ONNX | YOLO11n ONNX (unused in Auto) | **depth nav** |
 | Local (PC) | DA-V2 Base | YOLO11s | later |
 | Cloud | DA-V2 Large | YOLO11m | later |
 
 Edge uses **ONNX Runtime only** (no PyTorch on the Pi).
 `./install_pi_yolo.sh` installs deps and downloads `models/depth_anything_v2_small.onnx`
-(~95 MB; needs free disk). `models/yolo11n.onnx` comes from git.
+(~95 MB; needs free disk). `models/yolo11n.onnx` comes from git (for future use).
 
     git pull
     source venv/bin/activate   # or recreate venv if needed
     ./install_pi_yolo.sh
     python app.py --port /dev/ttyAMA0
 
-Drive tab: **Start Auto** / **Stop Auto**, enable camera preview for depth heat + boxes.
+Drive tab: **Start Auto** / **Stop Auto**, enable camera preview for depth heat.
 
 ## Using the dashboard
 
 - **Camera:** open the Camera tab for the live USB video stream, or use
   **Show camera on Drive** to preview while driving (preference is saved).
-- **Auto:** Start Auto for Edge depth+YOLO reactive driving.
+- **Auto:** Start Auto for Edge depth reactive driving.
 - **Move:** hold an arrow button (or W/A/S/D / arrow keys). Release to stop.
   Left and right spin the robot in place.
 - **Speed:** use the slider for any speed up to `--max-speed`, or Slow / Middle / Fast

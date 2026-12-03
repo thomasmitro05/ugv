@@ -34,9 +34,10 @@ p.add_argument("--camera", default="/dev/video0", help="USB camera V4L2 device")
 p.add_argument("--camera-width", type=int, default=640)
 p.add_argument("--camera-height", type=int, default=480)
 p.add_argument("--camera-fps", type=int, default=15)
-p.add_argument("--yolo-model", default="models/yolo11n.onnx", help="ONNX YOLO model for Edge Auto")
+p.add_argument("--yolo-model", default="models/yolo11n.onnx",
+               help="ONNX YOLO model (reserved for future semantic tasks; unused by Auto nav)")
 p.add_argument("--depth-model", default="models/depth_anything_v2_small.onnx",
-               help="ONNX depth model for Edge Auto")
+               help="ONNX depth model for Edge Auto nav")
 p.add_argument("--auto-speed", type=float, default=0.12, help="Auto cruise speed (m/s)")
 args = p.parse_args()
 
@@ -244,7 +245,7 @@ def camera_status():
 
 @app.get("/api/camera/stream")
 def camera_stream():
-    """MJPEG stream (boxes overlaid when Auto has detections)."""
+    """MJPEG stream (depth heat + Auto reason when Auto is running)."""
     if args.mock:
         return jsonify(ok=False, error="camera disabled in --mock"), 503
     if not cam.start():
