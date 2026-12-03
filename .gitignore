@@ -7,5 +7,6 @@ logs/
 yolo11n.onnx
 models/depth_anything_v2_small.onnx
 models/floor_baseline.json
+models/imu_heading.json
 !models/yolo11n.onnx
 nohup.out

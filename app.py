@@ -290,6 +290,14 @@ def auto_calibrate():
     ok, msg = auto.calibrate_floor()
     return jsonify(ok=ok, message=msg, **auto.status()), (200 if ok else 409)
 
+@app.post("/api/auto/calibrate_heading")
+def auto_calibrate_heading():
+    """Spin right in place ~1 s to learn the IMU yaw direction/units (needs room)."""
+    if args.mock:
+        return jsonify(ok=False, error="no robot in --mock"), 503
+    ok, msg = auto.calibrate_heading()
+    return jsonify(ok=ok, message=msg, **auto.status()), (200 if ok else 409)
+
 @app.post("/api/auto/speed")
 def auto_speed():
     """Update Auto cruise speed from the dashboard slider (live while running)."""

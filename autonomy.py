@@ -11,7 +11,7 @@ from typing import Any, Callable, Optional
 
 from inference.edge_depth import EdgeDepth, draw_depth_overlay
 from inference.edge_yolo import EdgeYOLO, draw_detections
-from nav.heading import HeadingTracker
+from nav.heading import HeadingTracker, analyze_spin
 from nav.obstacle import ObstacleNavigator, NavCommand
 
 
@@ -65,9 +65,59 @@ class Autonomy:
             y = float(msg["y"])
         except (TypeError, ValueError):
             return
+        self.heading.on_yaw(y)
+
+    def calibrate_heading(self, speed: float = 0.1, spin_sec: float = 1.2) -> tuple[bool, str]:
+        """Pivot right in place briefly and learn the IMU yaw sign/units."""
         with self._lock:
-            cmd = self._last_cmd
-        self.heading.on_yaw(y, cmd.left, cmd.right)
+            if self._running:
+                return False, "stop Auto before calibrating"
+        if self._request_imu is None:
+            return False, "no serial connection to the robot"
+        if self._is_estopped():
+            return False, "E-STOP active — re-arm first"
+
+        def read_yaw(after: float) -> Optional[float]:
+            self._request_imu()
+            deadline = time.monotonic() + 0.3
+            while time.monotonic() < deadline:
+                if self.heading.yaw_t > after:
+                    return self.heading.yaw
+                time.sleep(0.01)
+            return None
+
+        start = time.monotonic()
+        first = read_yaw(start)
+        if first is None:
+            return False, "no IMU reply from the robot ({\"T\":126})"
+        samples = [first]
+        try:
+            end = time.monotonic() + spin_sec
+            while time.monotonic() < end:
+                if self._is_estopped():
+                    return False, "stopped by E-STOP"
+                self._send(self._speed_cmd(speed, -speed))
+                self._set_deadline(time.monotonic() + 0.45)
+                t = time.monotonic()
+                y = read_yaw(t)
+                if y is not None:
+                    samples.append(y)
+                time.sleep(max(0.0, 0.2 - (time.monotonic() - t)))
+        finally:
+            try:
+                self._send(self._stop_cmd)
+            except Exception:
+                pass
+            self._set_deadline(0.0)
+        time.sleep(0.4)  # let it coast to a stop
+        y = read_yaw(time.monotonic())
+        if y is not None:
+            samples.append(y)
+        cal, msg = analyze_spin(samples)
+        if cal is None:
+            return False, msg
+        self.heading.save(cal)
+        return True, msg
 
     def status(self) -> dict[str, Any]:
         with self._lock:
@@ -96,6 +146,7 @@ class Autonomy:
                 "depth": depth,
                 "floor_calibrated": self.depth.floor_calibrated,
                 "heading": self.heading.status(),
+                "heading_calibrated": self.heading.calibrated,
                 "error": self._error or self.depth.error,
             }
 

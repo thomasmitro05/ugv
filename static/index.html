@@ -88,6 +88,7 @@
   <button type="button" id="auto-start">Start Auto</button>
   <button type="button" id="auto-stop">Stop Auto</button>
   <button type="button" id="auto-cal">Calibrate floor</button>
+  <button type="button" id="auto-hcal">Calibrate heading</button>
 </div>
 <p id="auto-info">Auto idle — depth dodges nearby geometry; backs up if too close to turn.</p>
 <button id="estop">EMERGENCY STOP</button>
@@ -194,15 +195,17 @@ function renderAuto(a) {
   $('auto-start').disabled = estopped || autoOn;
   $('auto-stop').disabled = !autoOn;
   $('auto-cal').disabled = autoOn;
+  $('auto-hcal').disabled = autoOn || estopped;
   if (calibrating) return;
   if (a.error && !autoOn) {
     $('auto-info').textContent = a.error;
     return;
   }
   if (!autoOn) {
-    $('auto-info').textContent = a.floor_calibrated
+    $('auto-info').textContent = (a.floor_calibrated
       ? 'Auto idle — floor calibrated. Dashboard speed = cruise.'
-      : 'Floor NOT calibrated — face clear floor and press Calibrate floor.';
+      : 'Floor NOT calibrated — face clear floor and press Calibrate floor.')
+      + (a.heading_calibrated ? '' : ' Heading NOT calibrated (goal hold off).');
     return;
   }
   const ms = a.inference_ms != null ? a.inference_ms + ' ms' : '—';
@@ -267,6 +270,20 @@ $('auto-cal').onclick = async () => {
   } catch (e) { text = 'Calibration failed — Pi unreachable'; }
   calibrating = false;
   $('auto-cal').disabled = false;
+  $('auto-info').textContent = text;
+};
+$('auto-hcal').onclick = async () => {
+  if (autoOn || estopped) return;
+  calibrating = true;
+  $('auto-hcal').disabled = true;
+  $('auto-info').textContent = 'Spinning right ~1 s to calibrate heading…';
+  let text;
+  try {
+    const r = await post('auto/calibrate_heading');
+    text = r.ok ? 'Heading calibrated (' + r.message + ').' : (r.message || r.error || 'Heading calibration failed');
+  } catch (e) { text = 'Heading calibration failed — Pi unreachable'; }
+  calibrating = false;
+  $('auto-hcal').disabled = false;
   $('auto-info').textContent = text;
 };
 

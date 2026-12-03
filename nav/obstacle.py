@@ -41,6 +41,11 @@ class ObstacleNavigator:
         self.body_half_near = 0.48
         self.body_half_far = 0.125
         self.cam_half_fov = 0.87  # rad (~100° horizontal FOV): maps goal error to image position
+        # Turning back to the goal in open space: a capped turn rate (rad/s),
+        # independent of speed, so ~0.6 s of latency doesn't cause overshoot
+        self.goal_gain = 0.8
+        self.goal_max_rate = 0.5
+        self.track_width = 0.15
         self.prefer_straight = 0.25
         self.prefer_current = 0.15
         self.steer_gain = 0.9
@@ -169,8 +174,9 @@ class ObstacleNavigator:
             return self._reverse(info, "backup — boxed in")
 
         a = float(angles[best])
-        if abs(a - center) <= 1.0 / n:
-            a = center  # aim exactly at the goal, not the nearest strip centre
+        toward_goal = best == int(np.argmin(np.abs(angles - center)))
+        if toward_goal:
+            a = center
         self._heading = a
         if ahead < stuck:
             d = 1.0 if a > 0 else -1.0
@@ -179,6 +185,9 @@ class ObstacleNavigator:
         room = min(float(fit_safe[best]), ahead_safe)
         frac = float(np.clip((room - stuck) / (go_full - stuck), 0, 1))
         v = min(self.max_speed, max(self.min_forward, self.cruise_speed * frac))
+        if toward_goal and goal_err is not None:
+            rate = float(np.clip(self.goal_gain * goal_err, -self.goal_max_rate, self.goal_max_rate))
+            a = float(np.clip(rate * self.track_width / (2 * v * self.steer_gain), -1.0, 1.0))
         steer = float(np.clip(a, -self.pass_max_steer, self.pass_max_steer)) if passing else a
         g = self.steer_gain * steer
         left = float(np.clip(v * (1 + g), -self.max_speed, self.max_speed))
