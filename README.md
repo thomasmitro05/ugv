@@ -57,7 +57,21 @@ Edge uses **ONNX Runtime only** (no PyTorch on the Pi).
     ./install_pi_yolo.sh
     python app.py --port /dev/ttyAMA0
 
-Drive tab: **Start Auto** / **Stop Auto**, enable camera preview for depth heat.
+Drive tab: **Start Auto** / **Stop Auto**, enable camera preview for the obstacle heat map.
+
+### Floor calibration
+
+The floor in front of the robot is always close, so Auto only reacts to things
+that stick up **above the empty floor**. Once per camera position:
+
+1. Point the robot at clear floor (nothing in the cyan wedge).
+2. Press **Calibrate floor** on the Drive tab.
+
+The profile is saved to `models/floor_baseline.json` (not in git). Recalibrate if
+you move/tilt the camera or Auto misbehaves on a very different floor. Without it,
+Auto falls back to a rough per-frame floor estimate.
+
+In the preview, floor should look blue and obstacles red/orange.
 
 ## Using the dashboard
 

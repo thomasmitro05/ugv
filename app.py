@@ -279,6 +279,14 @@ def auto_stop():
     auto.stop(send_stop=True)
     return jsonify(ok=True, **auto.status())
 
+@app.post("/api/auto/calibrate")
+def auto_calibrate():
+    """Record the empty-floor depth profile (point the robot at clear floor first)."""
+    if args.mock:
+        return jsonify(ok=False, error="camera disabled in --mock"), 503
+    ok, msg = auto.calibrate_floor()
+    return jsonify(ok=ok, message=msg, **auto.status()), (200 if ok else 409)
+
 @app.post("/api/auto/speed")
 def auto_speed():
     """Update Auto cruise speed from the dashboard slider (live while running)."""

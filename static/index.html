@@ -87,6 +87,7 @@
 <div class="auto-row">
   <button type="button" id="auto-start">Start Auto</button>
   <button type="button" id="auto-stop">Stop Auto</button>
+  <button type="button" id="auto-cal">Calibrate floor</button>
 </div>
 <p id="auto-info">Auto idle — depth dodges nearby geometry; backs up if too close to turn.</p>
 <button id="estop">EMERGENCY STOP</button>
@@ -124,7 +125,7 @@
 const $ = id => document.getElementById(id);
 let estopped = false, dir = null, timer = null, speed = 0.1, tab = 'drive', maxSpeed = 0.3;
 let driveCamOn = localStorage.getItem('driveCamOn') === '1';
-let autoOn = false;
+let autoOn = false, calibrating = false;
 const post = (p, b) => fetch('/api/' + p, {method:'POST', keepalive:true,
   headers:{'Content-Type':'application/json'}, body:JSON.stringify(b || {})}).then(r => r.json());
 
@@ -192,19 +193,23 @@ function renderAuto(a) {
   $('auto-start').classList.toggle('on', autoOn);
   $('auto-start').disabled = estopped || autoOn;
   $('auto-stop').disabled = !autoOn;
+  $('auto-cal').disabled = autoOn;
+  if (calibrating) return;
   if (a.error && !autoOn) {
     $('auto-info').textContent = a.error;
     return;
   }
   if (!autoOn) {
-    $('auto-info').textContent = 'Auto idle — dashboard speed = cruise; depth may slow/turn/backup.';
+    $('auto-info').textContent = a.floor_calibrated
+      ? 'Auto idle — floor calibrated. Dashboard speed = cruise.'
+      : 'Floor NOT calibrated — face clear floor and press Calibrate floor.';
     return;
   }
   const ms = a.inference_ms != null ? a.inference_ms + ' ms' : '—';
-  const dClose = a.depth && a.depth.close_score != null ? ' · depth ' + Number(a.depth.close_score).toFixed(2) : '';
-  $('auto-info').textContent = (a.reason || 'running')
-    + ' · ' + (a.detection_count || 0) + ' det' + dClose + ' · infer ' + ms
-    + ' · L/R ' + Number(a.left).toFixed(2) + '/' + Number(a.right).toFixed(2);
+  const dClose = a.depth && a.depth.close_score != null ? ' · obstacle ' + Number(a.depth.close_score).toFixed(2) : '';
+  $('auto-info').textContent = (a.reason || 'running') + dClose + ' · infer ' + ms
+    + ' · L/R ' + Number(a.left).toFixed(2) + '/' + Number(a.right).toFixed(2)
+    + (a.floor_calibrated ? '' : ' · floor not calibrated');
 }
 function render() {
   $('status').textContent = estopped ? 'Stopped (E-STOP)' : (autoOn ? 'Auto (Edge)' : 'Running');
@@ -248,6 +253,20 @@ $('auto-start').onclick = async () => {
 $('auto-stop').onclick = async () => {
   try { renderAuto(await post('auto/stop')); }
   catch (e) { $('auto-info').textContent = 'Auto stop failed'; }
+};
+$('auto-cal').onclick = async () => {
+  if (autoOn) return;
+  calibrating = true;
+  $('auto-cal').disabled = true;
+  $('auto-info').textContent = 'Calibrating — keep the floor in front clear…';
+  let text;
+  try {
+    const r = await post('auto/calibrate');
+    text = r.ok ? 'Floor calibrated (' + r.message + ').' : (r.message || r.error || 'Calibration failed');
+  } catch (e) { text = 'Calibration failed — Pi unreachable'; }
+  calibrating = false;
+  $('auto-cal').disabled = false;
+  $('auto-info').textContent = text;
 };
 
 document.querySelectorAll('[data-d]').forEach(b => {

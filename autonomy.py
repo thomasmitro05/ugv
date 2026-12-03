@@ -77,8 +77,27 @@ class Autonomy:
                 "detections": [],
                 "detection_count": 0,
                 "depth": depth,
+                "floor_calibrated": self.depth.floor_calibrated,
                 "error": self._error or self.depth.error,
             }
+
+    def calibrate_floor(self, samples: int = 5) -> tuple[bool, str]:
+        """Record the empty-floor depth profile. Robot must face clear floor."""
+        with self._lock:
+            if self._running:
+                return False, "stop Auto before calibrating"
+        if not self.camera.start():
+            return False, self.camera.status().get("error") or "camera unavailable"
+        if not self.depth.load():
+            return False, self.depth.error or "depth model failed to load"
+        frames = []
+        deadline = time.monotonic() + 5.0
+        while len(frames) < samples and time.monotonic() < deadline:
+            f = self.camera.get_frame()
+            if f is not None:
+                frames.append(f)
+            time.sleep(0.2)
+        return self.depth.calibrate_floor(frames)
 
     def annotate(self, frame):
         with self._lock:
