@@ -38,13 +38,13 @@ class ObstacleNavigator:
         self.go_full = 0.85      # at/above this, full cruise speed
         # Robot half-width as a fraction of image width: wide at the bumper,
         # narrow at the look-ahead line (perspective)
-        self.body_half_near = 0.48
+        self.body_half_near = 0.50
         self.body_half_far = 0.125
         self.cam_half_fov = 0.87  # rad (~100° horizontal FOV): maps goal error to image position
         # Turning back to the goal in open space: a capped turn rate (rad/s),
         # independent of speed, so ~0.6 s of latency doesn't cause overshoot
-        self.goal_gain = 0.8
-        self.goal_max_rate = 0.5
+        self.goal_gain = 1.0
+        self.goal_max_rate = 0.7
         self.track_width = 0.15
         self.prefer_straight = 0.25
         self.prefer_current = 0.15
@@ -53,16 +53,22 @@ class ObstacleNavigator:
         self.backup_duration = 0.7
         self.escape_max = 3.0    # max pivot after a boxed-in backup
         # The camera can't see beside the robot: after a near obstacle was at a
-        # frame edge, don't steer back toward that side and keep turns gentle
-        # (a hard turn swings the tracked body's rear corner into it).
+        # frame edge, don't steer back toward that side until the body has
+        # driven past it, and keep turns gentle meanwhile (a hard turn swings
+        # the tracked body's rear corner into it).
         self.edge_strips = 3
-        self.pass_hold = 1.2     # seconds to remember a near obstacle at the edge
+        self.pass_dist = 0.3     # m driven past an edge obstacle before turning back
         self.pass_max_steer = 0.4
+        # Beyond the image edge is unknown: count it as only partly clear, so
+        # the robot turns through directions it can see instead of blind.
+        self.unseen_clear = 0.85
         self._backup_until = 0.0
         self._escape_until = 0.0
         self._escape_dir = 1.0
         self._heading = 0.0
-        self._side_until = {-1: 0.0, 1: 0.0}
+        self._side_left = {-1: 0.0, 1: 0.0}
+        self._last_t = 0.0
+        self._last_fwd = 0.0
         self._hist: deque = deque(maxlen=2)
 
     def set_speeds(self, cruise_speed: float, max_speed: Optional[float] = None):
@@ -74,20 +80,30 @@ class ObstacleNavigator:
         self._backup_until = 0.0
         self._escape_until = 0.0
         self._heading = 0.0
-        self._side_until = {-1: 0.0, 1: 0.0}
+        self._side_left = {-1: 0.0, 1: 0.0}
+        self._last_t = 0.0
+        self._last_fwd = 0.0
         self._hist.clear()
 
     def _fit(self, clear: np.ndarray) -> np.ndarray:
-        """Clearance a heading offers the whole body: the farthest reach c such
-        that every strip within the body's width at distance c is clear to c."""
+        """Clearance a heading offers the whole body. Walking outward from the
+        bumper, the body (wide when near, narrow when far) must fit at every
+        distance; the first distance where it doesn't ends that heading."""
         n = len(clear)
-        out = np.zeros(n)
-        for c in np.linspace(1.0, 0.0, 21):
-            half = (self.body_half_near * (1 - c) + self.body_half_far * c) * n
-            k = int(round(half - 0.5))
-            for i in range(n):
-                if out[i] == 0 and clear[max(0, i - k):min(n, i + k + 1)].min() >= c:
-                    out[i] = c
+        pad = n
+        padded = np.concatenate([np.full(pad, self.unseen_clear), clear, np.full(pad, self.unseen_clear)])
+        out = np.ones(n)
+        alive = np.ones(n, dtype=bool)
+        prev = 0.0
+        for c in np.linspace(0.05, 1.0, 20):
+            # Perspective: apparent body width shrinks quickly with distance
+            half = (self.body_half_far + (self.body_half_near - self.body_half_far) * (1 - c) ** 2) * n
+            k = int(half)
+            for i in np.flatnonzero(alive):
+                if padded[pad + i - k:pad + i + k + 1].min() < c:
+                    alive[i] = False
+                    out[i] = prev
+            prev = c
         return out
 
     def _reverse(self, info: dict, reason: str) -> NavCommand:
@@ -106,6 +122,16 @@ class ObstacleNavigator:
         goal_err: Optional[float] = None,
     ) -> NavCommand:
         """goal_err: radians to turn right to face the goal heading (None = just go straight)."""
+        now = time.monotonic()
+        # Forward distance since last decision, from the command that was driving
+        dt = min(1.0, now - self._last_t) if self._last_t else 0.0
+        self._driven = max(0.0, self._last_fwd) * dt
+        self._last_t = now
+        cmd = self._decide(frame_w, frame_h, depth, goal_err)
+        self._last_fwd = (cmd.left + cmd.right) / 2.0
+        return cmd
+
+    def _decide(self, frame_w, frame_h, depth, goal_err) -> NavCommand:
         if frame_w <= 0 or frame_h <= 0:
             return NavCommand(0.0, 0.0, "no frame")
         if depth is None or not depth.clearance:
@@ -137,8 +163,10 @@ class ObstacleNavigator:
         k = self.edge_strips
         for side, strips in ((-1, clear[:k]), (1, clear[-k:])):
             if strips.min() < stuck:
-                self._side_until[side] = now + self.pass_hold
-        passing = [s for s in (-1, 1) if now < self._side_until[s]]
+                self._side_left[side] = self.pass_dist
+            else:
+                self._side_left[side] = max(0.0, self._side_left[side] - self._driven)
+        passing = [s for s in (-1, 1) if self._side_left[s] > 0]
 
         if now < self._backup_until:
             return self._reverse(info, "backing up")
