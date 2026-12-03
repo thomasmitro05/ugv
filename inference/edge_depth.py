@@ -20,14 +20,15 @@ DEFAULT_MODEL = ROOT / "models" / "depth_anything_v2_small.onnx"
 _MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32).reshape(1, 1, 3)
 _STD = np.array([0.229, 0.224, 0.225], dtype=np.float32).reshape(1, 1, 3)
 
-# Forward corridor (trapezoid / reverse cone) ~8" chassis / ~10" look-ahead.
-# Wide at bottom (near), narrow at top (far); extends to bottom of frame.
-ZONE_Y_TOP = 0.62       # far edge of near field
-ZONE_Y_BOT = 1.00       # bottom of screen
-ZONE_HALF_W_TOP = 0.18  # ~36% width at far edge (cone tip)
-ZONE_HALF_W_BOT = 0.50  # full width at near edge
-ZONE_WEIGHT_TOP = 0.40
-ZONE_WEIGHT_BOT = 1.00
+# Forward corridor: near-triangle (tiny tip, full base) ~8" bot / ~10" look-ahead.
+# Bottom = near (high weight); top = far (low weight). Keep a tiny flat tip so
+# offset obstacles at ~10" aren't missed by a needle point.
+ZONE_Y_TOP = 0.62
+ZONE_Y_BOT = 1.00
+ZONE_HALF_W_TOP = 0.06   # ~12% width at tip (almost a cone)
+ZONE_HALF_W_BOT = 0.50   # full width at bumper
+ZONE_WEIGHT_TOP = 0.20   # far rows count little
+ZONE_WEIGHT_BOT = 1.00   # near rows dominate
 
 
 def _zone_ys(h: int) -> tuple[int, int]:
