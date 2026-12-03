@@ -209,6 +209,7 @@ function renderAuto(a) {
   const dClose = a.depth && a.depth.close_score != null ? ' · ahead clear ' + (1 - Number(a.depth.close_score)).toFixed(2) : '';
   $('auto-info').textContent = (a.reason || 'running') + dClose + ' · infer ' + ms
     + ' · L/R ' + Number(a.left).toFixed(2) + '/' + Number(a.right).toFixed(2)
+    + (a.heading ? ' · heading: ' + a.heading : '')
     + (a.floor_calibrated ? '' : ' · floor not calibrated');
 }
 function render() {

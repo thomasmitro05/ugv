@@ -172,6 +172,8 @@ def serial_reader():
                     continue
                 src = "ina219" if msg.get("T") == 70 else "chassis"
                 _update_battery(msg, src)
+                if isinstance(msg, dict) and "auto" in globals():
+                    auto.on_feedback(msg)
         except Exception:
             time.sleep(0.2)
 
@@ -204,6 +206,7 @@ auto = Autonomy(
     max_speed=args.max_speed,
     yolo_model=args.yolo_model,
     depth_model=args.depth_model,
+    request_imu=(lambda: send({"T": 126}, force=True, track=False)) if ser else None,
 )
 cam.set_annotator(auto.annotate)
 

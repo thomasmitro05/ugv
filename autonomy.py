@@ -11,6 +11,7 @@ from typing import Any, Callable, Optional
 
 from inference.edge_depth import EdgeDepth, draw_depth_overlay
 from inference.edge_yolo import EdgeYOLO, draw_detections
+from nav.heading import HeadingTracker
 from nav.obstacle import ObstacleNavigator, NavCommand
 
 
@@ -28,8 +29,11 @@ class Autonomy:
         yolo_model: str = "models/yolo11n.onnx",
         depth_model: str = "models/depth_anything_v2_small.onnx",
         infer_hz: float = 2.5,
+        request_imu: Optional[Callable[[], None]] = None,
     ):
         self.camera = camera
+        self._request_imu = request_imu
+        self.heading = HeadingTracker()
         self._send = send_cmd
         self._is_estopped = is_estopped
         self._set_deadline = set_deadline
@@ -51,6 +55,18 @@ class Autonomy:
     def set_cruise_speed(self, speed: float):
         """Dashboard speed becomes Auto cruise default; nav may still slow/turn/backup."""
         self.nav.set_speeds(speed, max_speed=self.max_speed)
+
+    def on_feedback(self, msg: dict):
+        """Chassis serial feedback; IMU replies (T:1002) carry yaw in "y"."""
+        if msg.get("T") != 1002 or "y" not in msg:
+            return
+        try:
+            y = float(msg["y"])
+        except (TypeError, ValueError):
+            return
+        with self._lock:
+            cmd = self._last_cmd
+        self.heading.on_yaw(y, cmd.left, cmd.right)
 
     def status(self) -> dict[str, Any]:
         with self._lock:
@@ -78,6 +94,7 @@ class Autonomy:
                 "detection_count": 0,
                 "depth": depth,
                 "floor_calibrated": self.depth.floor_calibrated,
+                "heading": self.heading.status(),
                 "error": self._error or self.depth.error,
             }
 
@@ -123,6 +140,7 @@ class Autonomy:
             if self._running:
                 return True, "already running"
             self.nav.reset()
+            self.heading.start()
             self._running = True
             self._error = None
             self._thread = threading.Thread(target=self._loop, daemon=True)
@@ -133,6 +151,7 @@ class Autonomy:
         with self._lock:
             self._running = False
         self.nav.reset()
+        self.heading.stop()
         if send_stop:
             try:
                 self._send(self._stop_cmd)
@@ -143,6 +162,7 @@ class Autonomy:
     def _loop(self):
         last_infer = 0.0
         last_send = 0.0
+        last_imu = 0.0
         cmd = NavCommand(0.0, 0.0, "starting")
         while True:
             with self._lock:
@@ -162,11 +182,19 @@ class Autonomy:
                     continue
                 h, w = frame.shape[:2]
                 depth_info = self.depth.predict(frame)
-                cmd = self.nav.compute(w, h, depth=depth_info)
+                cmd = self.nav.compute(w, h, depth=depth_info,
+                                       goal_err=self.heading.error_right())
                 with self._lock:
                     self._last_cmd = cmd
                 last_infer = now
                 self._error = None
+
+            if self._request_imu and now - last_imu >= 0.2:
+                try:
+                    self._request_imu()
+                except Exception:
+                    pass
+                last_imu = now
 
             if now - last_send >= 0.15:
                 try:

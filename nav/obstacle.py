@@ -38,8 +38,9 @@ class ObstacleNavigator:
         self.go_full = 0.85      # at/above this, full cruise speed
         # Robot half-width as a fraction of image width: wide at the bumper,
         # narrow at the look-ahead line (perspective)
-        self.body_half_near = 0.45
-        self.body_half_far = 0.11
+        self.body_half_near = 0.48
+        self.body_half_far = 0.125
+        self.cam_half_fov = 0.87  # rad (~100° horizontal FOV): maps goal error to image position
         self.prefer_straight = 0.25
         self.prefer_current = 0.15
         self.steer_gain = 0.9
@@ -92,7 +93,14 @@ class ObstacleNavigator:
         s = min(self.max_speed, max(0.08, self.cruise_speed * 0.8))
         return NavCommand(s * direction, -s * direction, reason, info, heading)
 
-    def compute(self, frame_w: int, frame_h: int, depth: Optional[DepthInfo] = None) -> NavCommand:
+    def compute(
+        self,
+        frame_w: int,
+        frame_h: int,
+        depth: Optional[DepthInfo] = None,
+        goal_err: Optional[float] = None,
+    ) -> NavCommand:
+        """goal_err: radians to turn right to face the goal heading (None = just go straight)."""
         if frame_w <= 0 or frame_h <= 0:
             return NavCommand(0.0, 0.0, "no frame")
         if depth is None or not depth.clearance:
@@ -129,7 +137,11 @@ class ObstacleNavigator:
             self._backup_until = now + self.backup_duration
             return self._reverse(info, "backup — obstacle at bumper")
 
-        score = fit - self.prefer_straight * np.abs(angles) \
+        # Preferred direction: the goal heading if known, else straight ahead
+        center = 0.0
+        if goal_err is not None:
+            center = float(np.clip(goal_err / self.cam_half_fov, -1.0, 1.0))
+        score = fit - self.prefer_straight * np.abs(angles - center) \
             - self.prefer_current * np.abs(angles - self._heading)
         for s in passing:
             score[np.sign(angles) == s] -= 0.5
@@ -144,6 +156,8 @@ class ObstacleNavigator:
             return self._reverse(info, "backup — boxed in")
 
         a = float(angles[best])
+        if abs(a - center) <= 1.0 / n:
+            a = center  # aim exactly at the goal, not the nearest strip centre
         self._heading = a
         if ahead < self.stuck:
             d = 1.0 if a > 0 else -1.0
