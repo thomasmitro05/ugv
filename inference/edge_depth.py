@@ -136,7 +136,8 @@ class EdgeDepth:
     def _summarize(self, close: np.ndarray) -> DepthInfo:
         h, w = close.shape
         # Danger zone (fractions of frame): tune here + matching rectangle in draw_depth_overlay
-        y0, y1 = int(h * 0.45), int(h * 0.95)
+        # Cap bottom at 0.90 to reduce near-floor dominating the score
+        y0, y1 = int(h * 0.45), int(h * 0.90)
         x0, x1 = 0, w
         zone = close[y0:y1, x0:x1]
         if zone.size == 0:
@@ -147,8 +148,8 @@ class EdgeDepth:
         right = zone[:, 2 * thirds:]
 
         def score(roi: np.ndarray) -> float:
-            # emphasize nearer pixels
-            return float(np.percentile(roi, 85))
+            # 75th percentile: less sensitive to a few near-floor pixels than 85th
+            return float(np.percentile(roi, 75))
 
         ls, cs, rs = score(left), score(center), score(right)
         close_score = max(cs, 0.5 * (ls + rs) * 0.5 + 0.5 * cs)
@@ -175,5 +176,5 @@ def draw_depth_overlay(frame, close_map: Optional[np.ndarray], alpha: float = 0.
     color = cv2.applyColorMap(heat, cv2.COLORMAP_TURBO)
     out = cv2.addWeighted(frame, 1.0 - alpha, color, alpha, 0)
     # danger zone outline
-    cv2.rectangle(out, (0, int(h * 0.45)), (w - 1, int(h * 0.95)), (0, 255, 255), 1)
+    cv2.rectangle(out, (0, int(h * 0.45)), (w - 1, int(h * 0.90)), (0, 255, 255), 1)
     return out
