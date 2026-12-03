@@ -111,16 +111,27 @@ class ObstacleNavigator:
         if self._hist and len(self._hist[-1]) != len(raw):
             self._hist.clear()
         self._hist.append(raw)
+        # Smoothed view picks headings (ignores one-frame flicker); the safe view
+        # reacts to a closer obstacle on the first frame and drives speed/backup.
         clear = np.mean(self._hist, axis=0)
+        safe = np.minimum(clear, raw)
         n = len(clear)
         fit = self._fit(clear)
+        fit_safe = self._fit(safe)
         angles = (np.arange(n) + 0.5) / n * 2.0 - 1.0
         ahead = float(fit[n // 2])
-        info = {"clearance": [round(float(c), 2) for c in clear], "ahead": round(ahead, 2)}
+        ahead_safe = float(fit_safe[n // 2])
+        info = {"clearance": [round(float(c), 2) for c in clear], "ahead": round(ahead_safe, 2)}
+
+        # Faster cruise → react from farther away (latency is ~0.6-1 s on the Pi)
+        sf = float(np.clip((self.cruise_speed - 0.1) / 0.2, 0.0, 1.0))
+        touch = self.touch + 0.10 * sf
+        stuck = self.stuck + 0.15 * sf
+        go_full = min(0.98, self.go_full + 0.10 * sf)
 
         k = self.edge_strips
         for side, strips in ((-1, clear[:k]), (1, clear[-k:])):
-            if strips.min() < self.stuck:
+            if strips.min() < stuck:
                 self._side_until[side] = now + self.pass_hold
         passing = [s for s in (-1, 1) if now < self._side_until[s]]
 
@@ -128,12 +139,14 @@ class ObstacleNavigator:
             return self._reverse(info, "backing up")
 
         if now < self._escape_until:
-            if ahead < self.stuck:
+            if ahead < stuck:
                 return self._pivot(self._escape_dir, info, "escape — turning to open side",
                                    self._escape_dir)
             self._escape_until = 0.0
 
-        if ahead < self.touch:
+        if ahead_safe < touch:
+            if ahead >= touch:  # only this frame says so: stop now, confirm next frame
+                return NavCommand(0.0, 0.0, "stop — checking obstacle", info)
             self._backup_until = now + self.backup_duration
             return self._reverse(info, "backup — obstacle at bumper")
 
@@ -148,7 +161,7 @@ class ObstacleNavigator:
         best = int(np.argmax(score))
         best_fit = float(fit[best])
 
-        if best_fit < self.stuck:
+        if best_fit < stuck:
             self._escape_dir = 1.0 if clear[n // 2:].mean() >= clear[:n // 2].mean() else -1.0
             self._backup_until = now + self.backup_duration
             self._escape_until = self._backup_until + self.escape_max
@@ -159,12 +172,13 @@ class ObstacleNavigator:
         if abs(a - center) <= 1.0 / n:
             a = center  # aim exactly at the goal, not the nearest strip centre
         self._heading = a
-        if ahead < self.stuck:
+        if ahead < stuck:
             d = 1.0 if a > 0 else -1.0
             return self._pivot(d, info, f"pivot {'right' if d > 0 else 'left'} toward gap", a)
 
-        frac = float(np.clip((min(best_fit, ahead) - self.stuck) / (self.go_full - self.stuck), 0, 1))
-        v = min(self.max_speed, max(self.min_forward, self.cruise_speed * (0.5 + 0.5 * frac)))
+        room = min(float(fit_safe[best]), ahead_safe)
+        frac = float(np.clip((room - stuck) / (go_full - stuck), 0, 1))
+        v = min(self.max_speed, max(self.min_forward, self.cruise_speed * frac))
         steer = float(np.clip(a, -self.pass_max_steer, self.pass_max_steer)) if passing else a
         g = self.steer_gain * steer
         left = float(np.clip(v * (1 + g), -self.max_speed, self.max_speed))
