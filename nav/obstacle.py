@@ -1,10 +1,20 @@
-"""Reactive obstacle avoidance from monocular depth → left/right wheel speeds."""
+"""Reactive gap-following nav from per-direction floor clearance.
+
+The camera image is split into vertical strips; each strip reports how far up
+the clear floor reaches (0 = obstacle at the bumper, 1 = clear to the look-ahead
+line). Every frame the robot picks the most open heading that is wide enough for
+its body, preferring straight ahead and the heading it already has, and steers
+smoothly toward it. It only backs up when something is at the bumper straight
+ahead or every direction is blocked.
+"""
 from __future__ import annotations
 
 import time
 from collections import deque
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Optional
+
+import numpy as np
 
 from inference.edge_depth import DepthInfo
 
@@ -15,180 +25,121 @@ class NavCommand:
     right: float
     reason: str
     threat: Optional[dict] = None
+    heading: Optional[float] = None  # -1 full left … +1 full right
 
 
 class ObstacleNavigator:
-    """Cruise when clear; dodge / short backup using depth only.
-
-    Backup is a fixed-length maneuver (not extended every frame). After backing,
-    the robot spins toward open space, then cooldown before another backup so it
-    cannot reverse forever on the same obstacle.
-    """
-
     def __init__(self, cruise_speed: float = 0.12, max_speed: float = 0.3):
         self.cruise_speed = cruise_speed
         self.max_speed = max_speed
-        # Obstacle score 0..1 = sticks up above the empty floor × how near it is.
-        self.depth_stop = 0.70
-        self.depth_slow = 0.45
-        # Above this raw score, stop immediately without waiting for confirmation
-        self.depth_stop_now = 0.90
-        # Tracks stall below ~0.05 m/s, so slow/arc never go under this
-        self.min_forward = 0.06
-        self.backup_duration = 0.85
-        self.turn_after_backup = 1.1
-        self.backup_cooldown = 2.5
+        # Clearance thresholds (0..1, the green line on the camera overlay)
+        self.touch = 0.15        # straight ahead this blocked → back up
+        self.stuck = 0.45        # a heading needs at least this to drive into
+        self.go_full = 0.85      # at/above this, full cruise speed
+        # Robot half-width as a fraction of image width: wide at the bumper,
+        # narrow at the look-ahead line (perspective)
+        self.body_half_near = 0.40
+        self.body_half_far = 0.08
+        self.prefer_straight = 0.25
+        self.prefer_current = 0.15
+        self.steer_gain = 0.9
+        self.min_forward = 0.06  # tracks stall below ~0.05 m/s
+        self.backup_duration = 0.7
+        self.escape_max = 3.0    # max pivot after a boxed-in backup
         self._backup_until = 0.0
-        self._turn_until = 0.0
-        self._backup_cooldown_until = 0.0
-        self._backup_steer = 0.0
+        self._escape_until = 0.0
+        self._escape_dir = 1.0
+        self._heading = 0.0
         self._hist: deque = deque(maxlen=2)
-        self._stop_streak = 0
-        self._stop_confirmed = False
 
     def set_speeds(self, cruise_speed: float, max_speed: Optional[float] = None):
+        self.cruise_speed = cruise_speed
         if max_speed is not None:
-            self.max_speed = max(0.05, float(max_speed))
-        self.cruise_speed = max(0.0, min(float(cruise_speed), self.max_speed))
+            self.max_speed = max_speed
 
     def reset(self):
-        """Clear escape state (call when Auto starts/stops)."""
         self._backup_until = 0.0
-        self._turn_until = 0.0
-        self._backup_cooldown_until = 0.0
-        self._backup_steer = 0.0
+        self._escape_until = 0.0
+        self._heading = 0.0
         self._hist.clear()
-        self._stop_streak = 0
 
-    def _smooth(self, depth: DepthInfo) -> DepthInfo:
-        """Average scores over the last couple of frames so one noisy frame
-        can't trigger a spin/backup."""
-        self._hist.append(depth)
-        n = len(self._hist)
-        avg = lambda attr: sum(getattr(d, attr) for d in self._hist) / n
-        return replace(
-            depth,
-            close_score=avg("close_score"),
-            left_score=avg("left_score"),
-            center_score=avg("center_score"),
-            right_score=avg("right_score"),
-            steer_bias=avg("steer_bias"),
-        )
+    def _fit(self, clear: np.ndarray) -> np.ndarray:
+        """Clearance a heading offers the whole body: the farthest reach c such
+        that every strip within the body's width at distance c is clear to c."""
+        n = len(clear)
+        out = np.zeros(n)
+        for c in np.linspace(1.0, 0.0, 21):
+            half = (self.body_half_near * (1 - c) + self.body_half_far * c) * n
+            k = int(round(half - 0.5))
+            for i in range(n):
+                if out[i] == 0 and clear[max(0, i - k):min(n, i + k + 1)].min() >= c:
+                    out[i] = c
+        return out
 
-    def compute(
-        self,
-        frame_w: int,
-        frame_h: int,
-        depth: Optional[DepthInfo] = None,
-    ) -> NavCommand:
+    def _reverse(self, info: dict, reason: str) -> NavCommand:
+        v = -max(self.min_forward, min(self.cruise_speed, 0.12))
+        return NavCommand(v, v, reason, info)
+
+    def _pivot(self, direction: float, info: dict, reason: str, heading=None) -> NavCommand:
+        s = min(self.max_speed, max(0.08, self.cruise_speed * 0.8))
+        return NavCommand(s * direction, -s * direction, reason, info, heading)
+
+    def compute(self, frame_w: int, frame_h: int, depth: Optional[DepthInfo] = None) -> NavCommand:
         if frame_w <= 0 or frame_h <= 0:
             return NavCommand(0.0, 0.0, "no frame")
-
+        if depth is None or not depth.clearance:
+            return NavCommand(0.0, 0.0, "no depth")
         now = time.monotonic()
-        raw_close = depth.close_score if depth is not None else 0.0
-        if depth is not None:
-            depth = self._smooth(depth)
-            self._backup_steer = depth.steer_bias
-            if depth.close_score >= self.depth_stop:
-                self._stop_streak += 1
-            else:
-                self._stop_streak = 0
-        self._stop_confirmed = raw_close >= self.depth_stop_now or self._stop_streak >= 2
 
-        # Fixed-length backup (does not re-arm every frame)
+        raw = np.asarray(depth.clearance, dtype=np.float32)
+        if self._hist and len(self._hist[-1]) != len(raw):
+            self._hist.clear()
+        self._hist.append(raw)
+        clear = np.mean(self._hist, axis=0)
+        n = len(clear)
+        fit = self._fit(clear)
+        angles = (np.arange(n) + 0.5) / n * 2.0 - 1.0
+        ahead = float(fit[n // 2])
+        info = {"clearance": [round(float(c), 2) for c in clear], "ahead": round(ahead, 2)}
+
         if now < self._backup_until:
-            info = self._info(depth)
-            return self._backup_cmd(info, "backup — clearing path")
+            return self._reverse(info, "backing up")
 
-        # Then spin toward open side before trying forward again
-        if now < self._turn_until:
-            info = self._info(depth)
-            return self._spin_cmd(info, "spin after backup")
+        if now < self._escape_until:
+            if ahead < self.stuck:
+                return self._pivot(self._escape_dir, info, "escape — turning to open side",
+                                   self._escape_dir)
+            self._escape_until = 0.0
 
-        depth_cmd = self._from_depth(depth, now) if depth is not None else None
-        if depth_cmd is not None:
-            return depth_cmd
+        if ahead < self.touch:
+            self._backup_until = now + self.backup_duration
+            return self._reverse(info, "backup — obstacle at bumper")
 
-        s = min(self.cruise_speed, self.max_speed)
-        return NavCommand(s, s, "clear — cruise", None)
+        score = fit - self.prefer_straight * np.abs(angles) \
+            - self.prefer_current * np.abs(angles - self._heading)
+        best = int(np.argmax(score))
+        best_fit = float(fit[best])
 
-    def _info(self, depth: Optional[DepthInfo]) -> Optional[dict]:
-        if depth is None:
-            return None
-        return {
-            "source": "depth",
-            "score": round(depth.close_score, 3),
-            "center": round(depth.center_score, 3),
-            "steer": round(depth.steer_bias, 3),
-            "left": round(depth.left_score, 3),
-            "right": round(depth.right_score, 3),
-        }
+        if best_fit < self.stuck:
+            self._escape_dir = 1.0 if clear[n // 2:].mean() >= clear[:n // 2].mean() else -1.0
+            self._backup_until = now + self.backup_duration
+            self._escape_until = self._backup_until + self.escape_max
+            self._heading = 0.0
+            return self._reverse(info, "backup — boxed in")
 
-    def _rev_speed(self) -> float:
-        return min(self.max_speed, max(0.08, self.cruise_speed * 0.75))
+        a = float(angles[best])
+        self._heading = a
+        if ahead < self.stuck:
+            d = 1.0 if a > 0 else -1.0
+            return self._pivot(d, info, f"pivot {'right' if d > 0 else 'left'} toward gap", a)
 
-    def _spin_speed(self) -> float:
-        return min(self.max_speed, max(0.08, self.cruise_speed * 0.8))
-
-    def _backup_cmd(self, info: Optional[dict], reason: str) -> NavCommand:
-        rev = self._rev_speed()
-        sb = self._backup_steer
-        if abs(sb) < 0.12:
-            return NavCommand(-rev, -rev, reason, info)
-        if sb < 0:
-            return NavCommand(-rev, -rev * 0.3, "backup-right — clearing path", info)
-        return NavCommand(-rev * 0.3, -rev, "backup-left — clearing path", info)
-
-    def _spin_cmd(self, info: Optional[dict], reason: str) -> NavCommand:
-        spin = self._spin_speed()
-        sb = self._backup_steer
-        # Prefer last known open side; default spin right if unknown
-        if sb > 0.08:
-            return NavCommand(-spin, spin, f"{reason} left", info)
-        return NavCommand(spin, -spin, f"{reason} right", info)
-
-    def _arm_backup(self, steer: float, info: Optional[dict], reason: str, now: float) -> NavCommand:
-        """Start one backup + turn cycle; cooldown prevents infinite reverse."""
-        self._backup_steer = float(steer)
-        self._backup_until = now + self.backup_duration
-        self._turn_until = self._backup_until + self.turn_after_backup
-        self._backup_cooldown_until = self._turn_until + self.backup_cooldown
-        return self._backup_cmd(info, reason)
-
-    def _from_depth(self, depth: DepthInfo, now: float) -> Optional[NavCommand]:
-        cs = depth.center_score
-        info = self._info(depth)
-        cruise = min(self.cruise_speed, self.max_speed)
-        spin = self._spin_speed()
-
-        blocked = cs >= self.depth_stop or depth.close_score >= self.depth_stop
-        if blocked and self._stop_confirmed:
-            # Still in cooldown after a backup → spin/arc, do not reverse again yet
-            if now < self._backup_cooldown_until:
-                if abs(depth.steer_bias) < 0.12:
-                    return NavCommand(spin, -spin, "spin — still blocked (cooldown)", info)
-                if depth.steer_bias < 0:
-                    return NavCommand(spin, -spin, "spin right — cooldown", info)
-                return NavCommand(-spin, spin, "spin left — cooldown", info)
-
-            both_sides_tight = (
-                depth.left_score >= self.depth_slow and depth.right_score >= self.depth_slow
-            )
-            # Only back up when straight-on or boxed in; otherwise spin in place
-            if abs(depth.steer_bias) < 0.15 or both_sides_tight:
-                return self._arm_backup(depth.steer_bias, info, "backup — blocked ahead", now)
-            if depth.steer_bias < 0:
-                return NavCommand(spin, -spin, "spin right — depth left", info)
-            return NavCommand(-spin, spin, "spin left — depth right", info)
-
-        # Also covers an unconfirmed stop: ease off instead of spinning
-        if blocked or cs >= self.depth_slow or depth.close_score >= self.depth_slow:
-            fwd = min(cruise, max(self.min_forward, cruise * 0.6))
-            inner = fwd * 0.35
-            if depth.steer_bias < -0.08:
-                return NavCommand(fwd, inner, "arc right — depth", info)
-            if depth.steer_bias > 0.08:
-                return NavCommand(inner, fwd, "arc left — depth", info)
-            return NavCommand(fwd, fwd, "slow — depth center", info)
-
-        return None
+        frac = float(np.clip((min(best_fit, ahead) - self.stuck) / (self.go_full - self.stuck), 0, 1))
+        v = min(self.max_speed, max(self.min_forward, self.cruise_speed * (0.5 + 0.5 * frac)))
+        g = self.steer_gain * a
+        left = float(np.clip(v * (1 + g), -self.max_speed, self.max_speed))
+        right = float(np.clip(v * (1 - g), -self.max_speed, self.max_speed))
+        if abs(a) < 0.1:
+            reason = "clear — cruise" if frac >= 1.0 else "slow — tight ahead"
+        else:
+            reason = f"steer {'right' if a > 0 else 'left'} {abs(a):.2f}"
+        return NavCommand(left, right, reason, info, a)

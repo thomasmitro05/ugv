@@ -35,9 +35,14 @@ Override device with `--camera /dev/video0` if needed.
 
 ## Auto (Edge depth)
 
-Creeps forward at the dashboard cruise speed; **depth** dodges nearby geometry
-(boxes, walls, etc.). If something is too close to spin safely, Auto **reverses**
-(with a turn bias toward open space) then continues. Not tape/maze navigation.
+Drives at the dashboard cruise speed and follows the most open gap. The camera
+view is split into 15 strips; for each one, depth finds how far the clear floor
+reaches (the **green line** on the overlay). Auto picks the widest-enough opening,
+preferring straight ahead and its current heading, and steers smoothly toward it
+(the **yellow arrow**). If the way ahead is blocked it pivots toward a gap; it only
+**reverses** when something is at the bumper or every direction is blocked.
+Tuning knobs live at the top of `nav/obstacle.py` (`stuck`, `go_full`,
+`body_half_near/far`) and `inference/edge_depth.py` (`SCAN_TOP_Y`, `HIT_THRESH`).
 
 **YOLO** stays in the repo for later semantic tasks (follow / find) but does
 **not** drive reactive Auto.

@@ -38,50 +38,15 @@ BASELINE_ROWS = 64
 # Closeness above the floor profile that counts as a full-strength obstacle
 # (lower = low objects like shoes register more strongly)
 EXCESS_FULL = 0.22
-# Importance gradient by estimated distance (floor-normalized closeness):
-# an obstacle at this closeness or nearer gets full weight, farther ones less.
-NEAR_FULL = 0.70
 
-# Forward corridor: near-triangle (tiny tip, full base).
-# Tip stays below the horizon line, where walls/bed read as false obstacles.
-ZONE_Y_TOP = 0.52
-ZONE_Y_BOT = 1.00
-ZONE_HALF_W_TOP = 0.06
-ZONE_HALF_W_BOT = 0.50
-# Scoring runs on a small copy of the obstacle map
+# Free-space scan: each vertical strip reports how far up the clear floor
+# reaches before an obstacle. On flat floor, higher in the image = farther away.
+SCAN_TOP_Y = 0.50        # look-ahead line; above it walls/horizon read as false obstacles
+N_STRIPS = 15            # odd, so one strip is dead ahead
+HIT_THRESH = 0.35        # obstacle strength that ends the clear floor in a column
+STRIP_PERCENTILE = 20    # a strip is as clear as its worse columns
+# Scanning runs on a small copy of the obstacle map
 SUMMARY_W, SUMMARY_H = 160, 120
-# An obstacle must cover ~10% of a row segment to count (rejects speckle,
-# but small objects in the wide bottom rows still register)
-ROW_PERCENTILE = 90
-
-
-def _zone_ys(h: int) -> tuple[int, int]:
-    y0 = int(h * ZONE_Y_TOP)
-    y1 = int(h * ZONE_Y_BOT)
-    return y0, max(y0 + 1, y1)
-
-
-def _half_w_frac(t):
-    """t=0 at top (far), t=1 at bottom (near)."""
-    return ZONE_HALF_W_TOP + t * (ZONE_HALF_W_BOT - ZONE_HALF_W_TOP)
-
-
-def _trap_corners(h: int, w: int) -> np.ndarray:
-    """Four corners of the cyan trapezoid (int32 Nx1x2 for polylines)."""
-    y0, y1 = _zone_ys(h)
-    cx = 0.5 * w
-    hw_top = _half_w_frac(0.0) * w
-    hw_bot = _half_w_frac(1.0) * w
-    pts = np.array(
-        [
-            [cx - hw_top, y0],
-            [cx + hw_top, y0],
-            [cx + hw_bot, y1],
-            [cx - hw_bot, y1],
-        ],
-        dtype=np.int32,
-    )
-    return pts.reshape(-1, 1, 2)
 
 
 def _floor_normalize(disp: np.ndarray) -> np.ndarray:
@@ -114,12 +79,9 @@ def _profile_to_rows(profile: np.ndarray, h: int) -> np.ndarray:
 
 @dataclass
 class DepthInfo:
-    """Obstacle summary for navigation (higher close_score = nearer obstacle)."""
-    close_score: float      # 0..1 obstacle strength in the forward corridor
-    left_score: float
-    center_score: float
-    right_score: float
-    steer_bias: float       # -1 = obstacle left → turn right, +1 = obstacle right
+    """Free-space summary for navigation."""
+    clearance: list          # per strip, left→right: 0 = obstacle at bumper, 1 = clear to look-ahead
+    close_score: float       # 0..1 how blocked straight ahead is (for display)
     inference_ms: Optional[float] = None
     map_h: int = 0
     map_w: int = 0
@@ -129,40 +91,20 @@ class DepthInfo:
         return asdict(self)
 
 
-def _summarize(obs: np.ndarray) -> DepthInfo:
-    """Score the corridor row by row: each band's score is its strongest row,
-    so a small obstacle isn't averaged away by surrounding floor. Distance
-    weighting is already baked into obs."""
+def _clearance(obs: np.ndarray) -> np.ndarray:
+    """Per-strip clear-floor reach from the bottom of the frame up to SCAN_TOP_Y."""
     h, w = obs.shape
-    y0, y1 = _zone_ys(h)
-    ys = np.arange(y0, y1, dtype=np.float32)
-    t = (ys - y0) / float(max(1, y1 - y0 - 1))  # 0 far → 1 near
-    half_w = _half_w_frac(t) * w
-    cx = 0.5 * w
-    xs = np.arange(w, dtype=np.float32)
-    mask = (xs[None, :] >= np.floor(cx - half_w)[:, None]) & (
-        xs[None, :] < np.ceil(cx + half_w)[:, None]
-    )
-    band = np.where(mask, obs[y0:y1, :], np.nan)
-    t1, t2 = w // 3, 2 * w // 3
-
-    def band_score(a: int, b: int) -> float:
-        sub = band[:, a:b]
-        valid = ~np.all(np.isnan(sub), axis=1)
-        if not np.any(valid):
-            return 0.0
-        rows = np.nanpercentile(sub[valid], ROW_PERCENTILE, axis=1)
-        return float(np.clip(np.max(rows), 0.0, 1.0))
-
-    ls, cs, rs = band_score(0, t1), band_score(t1, t2), band_score(t2, w)
-    # The whole wedge is the robot's path, so the worst band decides
-    close_score = max(ls, cs, rs)
-    return DepthInfo(
-        close_score=float(np.clip(close_score, 0, 1)),
-        left_score=ls,
-        center_score=cs,
-        right_score=rs,
-        steer_bias=float(np.clip(rs - ls, -1.0, 1.0)),
+    region = obs[int(h * SCAN_TOP_Y):, :]
+    if region.shape[0] >= 3:
+        # Light vertical smoothing so a single speckle row doesn't end a column
+        region = (region[:-2] + region[1:-1] + region[2:]) / 3.0
+    rows = region.shape[0]
+    hit = region[::-1, :] >= HIT_THRESH  # flipped: row 0 = bottom of frame
+    first_hit = np.where(hit.any(axis=0), hit.argmax(axis=0), rows)
+    col_clear = first_hit / float(max(1, rows))
+    return np.array(
+        [np.percentile(s, STRIP_PERCENTILE) for s in np.array_split(col_clear, N_STRIPS)],
+        dtype=np.float32,
     )
 
 
@@ -267,15 +209,18 @@ class EdgeDepth:
             else:
                 # Uncalibrated fallback: assume most of each row is floor
                 base = np.percentile(norm, 30, axis=1).astype(np.float32)
-            sticks_up = np.clip((norm - base[:, None]) / EXCESS_FULL, 0.0, 1.0)
-            nearness = np.clip(norm / NEAR_FULL, 0.0, 1.0)
-            obstacle = sticks_up * nearness
+            obstacle = np.clip((norm - base[:, None]) / EXCESS_FULL, 0.0, 1.0)
 
             h, w = frame.shape[:2]
             small = cv2.resize(obstacle, (SUMMARY_W, SUMMARY_H), interpolation=cv2.INTER_AREA)
-            info = _summarize(small)
-            info.map_h, info.map_w = h, w
-            info.floor_calibrated = self._floor_profile is not None
+            clear = _clearance(small)
+            info = DepthInfo(
+                clearance=[round(float(c), 3) for c in clear],
+                close_score=float(1.0 - clear[N_STRIPS // 2]),
+                map_h=h,
+                map_w=w,
+                floor_calibrated=self._floor_profile is not None,
+            )
             info.inference_ms = round((time.perf_counter() - t0) * 1000.0, 1)
             self.last_inference_ms = info.inference_ms
             self.last_depth = cv2.resize(obstacle, (w, h), interpolation=cv2.INTER_LINEAR)
@@ -323,7 +268,14 @@ class EdgeDepth:
         return np.ascontiguousarray(x, dtype=np.float32)
 
 
-def draw_depth_overlay(frame, close_map: Optional[np.ndarray], alpha: float = 0.35):
+def draw_depth_overlay(
+    frame,
+    close_map: Optional[np.ndarray],
+    clearance: Optional[Sequence[float]] = None,
+    heading: Optional[float] = None,
+    alpha: float = 0.35,
+):
+    """Obstacle heat + green free-floor boundary per strip + yellow heading arrow."""
     if cv2 is None or frame is None or close_map is None:
         return frame
     h, w = frame.shape[:2]
@@ -332,5 +284,17 @@ def draw_depth_overlay(frame, close_map: Optional[np.ndarray], alpha: float = 0.
         heat = cv2.resize(heat, (w, h))
     color = cv2.applyColorMap(heat, cv2.COLORMAP_TURBO)
     out = cv2.addWeighted(frame, 1.0 - alpha, color, alpha, 0)
-    cv2.polylines(out, [_trap_corners(h, w)], isClosed=True, color=(0, 255, 255), thickness=2)
+
+    top = int(h * SCAN_TOP_Y)
+    cv2.line(out, (0, top), (w - 1, top), (160, 160, 160), 1)
+    if clearance:
+        n = len(clearance)
+        pts = []
+        for i, c in enumerate(clearance):
+            y = int(h - 1 - float(c) * (h - 1 - top))
+            pts += [(int(i * w / n), y), (int((i + 1) * w / n) - 1, y)]
+        cv2.polylines(out, [np.array(pts, np.int32).reshape(-1, 1, 2)], False, (0, 255, 0), 2)
+    if heading is not None:
+        tip = (int(w / 2 + float(heading) * w * 0.45), int(h * 0.62))
+        cv2.arrowedLine(out, (w // 2, h - 4), tip, (0, 255, 255), 3, tipLength=0.15)
     return out

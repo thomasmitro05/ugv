@@ -103,7 +103,10 @@ class Autonomy:
         with self._lock:
             depth_map = None if self.depth.last_depth is None else self.depth.last_depth.copy()
             reason = self._last_cmd.reason if self._running else ""
-        out = draw_depth_overlay(frame, depth_map)
+            info = self.depth.last_info
+            clearance = info.clearance if info else None
+            heading = self._last_cmd.heading if self._running else None
+        out = draw_depth_overlay(frame, depth_map, clearance, heading)
         return draw_detections(out, [], reason=reason)
 
     def start(self, cruise_speed: Optional[float] = None) -> tuple[bool, str]:

@@ -206,7 +206,7 @@ function renderAuto(a) {
     return;
   }
   const ms = a.inference_ms != null ? a.inference_ms + ' ms' : '—';
-  const dClose = a.depth && a.depth.close_score != null ? ' · obstacle ' + Number(a.depth.close_score).toFixed(2) : '';
+  const dClose = a.depth && a.depth.close_score != null ? ' · ahead clear ' + (1 - Number(a.depth.close_score)).toFixed(2) : '';
   $('auto-info').textContent = (a.reason || 'running') + dClose + ' · infer ' + ms
     + ' · L/R ' + Number(a.left).toFixed(2) + '/' + Number(a.right).toFixed(2)
     + (a.floor_calibrated ? '' : ' · floor not calibrated');
