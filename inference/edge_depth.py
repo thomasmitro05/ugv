@@ -36,20 +36,23 @@ FLOOR_REF_X0, FLOOR_REF_X1 = 0.30, 0.70
 PROFILE_X0, PROFILE_X1 = 0.20, 0.80
 BASELINE_ROWS = 64
 # Closeness above the floor profile that counts as a full-strength obstacle
-EXCESS_FULL = 0.30
+# (lower = low objects like shoes register more strongly)
+EXCESS_FULL = 0.22
 # Importance gradient by estimated distance (floor-normalized closeness):
 # an obstacle at this closeness or nearer gets full weight, farther ones less.
 NEAR_FULL = 0.70
 
 # Forward corridor: near-triangle (tiny tip, full base).
-ZONE_Y_TOP = 0.40
+# Tip stays below the horizon line, where walls/bed read as false obstacles.
+ZONE_Y_TOP = 0.52
 ZONE_Y_BOT = 1.00
 ZONE_HALF_W_TOP = 0.06
 ZONE_HALF_W_BOT = 0.50
 # Scoring runs on a small copy of the obstacle map
 SUMMARY_W, SUMMARY_H = 160, 120
-# An obstacle must cover ~25% of a row segment to count (rejects speckle)
-ROW_PERCENTILE = 75
+# An obstacle must cover ~10% of a row segment to count (rejects speckle,
+# but small objects in the wide bottom rows still register)
+ROW_PERCENTILE = 90
 
 
 def _zone_ys(h: int) -> tuple[int, int]:

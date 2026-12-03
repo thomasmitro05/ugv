@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from collections import deque
+from dataclasses import dataclass, replace
 from typing import Optional
 
 from inference.edge_depth import DepthInfo
@@ -30,6 +31,10 @@ class ObstacleNavigator:
         # Obstacle score 0..1 = sticks up above the empty floor × how near it is.
         self.depth_stop = 0.70
         self.depth_slow = 0.45
+        # Above this raw score, stop immediately without waiting for confirmation
+        self.depth_stop_now = 0.90
+        # Tracks stall below ~0.05 m/s, so slow/arc never go under this
+        self.min_forward = 0.06
         self.backup_duration = 0.85
         self.turn_after_backup = 1.1
         self.backup_cooldown = 2.5
@@ -37,6 +42,9 @@ class ObstacleNavigator:
         self._turn_until = 0.0
         self._backup_cooldown_until = 0.0
         self._backup_steer = 0.0
+        self._hist: deque = deque(maxlen=2)
+        self._stop_streak = 0
+        self._stop_confirmed = False
 
     def set_speeds(self, cruise_speed: float, max_speed: Optional[float] = None):
         if max_speed is not None:
@@ -49,6 +57,23 @@ class ObstacleNavigator:
         self._turn_until = 0.0
         self._backup_cooldown_until = 0.0
         self._backup_steer = 0.0
+        self._hist.clear()
+        self._stop_streak = 0
+
+    def _smooth(self, depth: DepthInfo) -> DepthInfo:
+        """Average scores over the last couple of frames so one noisy frame
+        can't trigger a spin/backup."""
+        self._hist.append(depth)
+        n = len(self._hist)
+        avg = lambda attr: sum(getattr(d, attr) for d in self._hist) / n
+        return replace(
+            depth,
+            close_score=avg("close_score"),
+            left_score=avg("left_score"),
+            center_score=avg("center_score"),
+            right_score=avg("right_score"),
+            steer_bias=avg("steer_bias"),
+        )
 
     def compute(
         self,
@@ -60,8 +85,15 @@ class ObstacleNavigator:
             return NavCommand(0.0, 0.0, "no frame")
 
         now = time.monotonic()
+        raw_close = depth.close_score if depth is not None else 0.0
         if depth is not None:
+            depth = self._smooth(depth)
             self._backup_steer = depth.steer_bias
+            if depth.close_score >= self.depth_stop:
+                self._stop_streak += 1
+            else:
+                self._stop_streak = 0
+        self._stop_confirmed = raw_close >= self.depth_stop_now or self._stop_streak >= 2
 
         # Fixed-length backup (does not re-arm every frame)
         if now < self._backup_until:
@@ -129,7 +161,8 @@ class ObstacleNavigator:
         cruise = min(self.cruise_speed, self.max_speed)
         spin = self._spin_speed()
 
-        if cs >= self.depth_stop or depth.close_score >= self.depth_stop:
+        blocked = cs >= self.depth_stop or depth.close_score >= self.depth_stop
+        if blocked and self._stop_confirmed:
             # Still in cooldown after a backup → spin/arc, do not reverse again yet
             if now < self._backup_cooldown_until:
                 if abs(depth.steer_bias) < 0.12:
@@ -148,13 +181,14 @@ class ObstacleNavigator:
                 return NavCommand(spin, -spin, "spin right — depth left", info)
             return NavCommand(-spin, spin, "spin left — depth right", info)
 
-        if cs >= self.depth_slow or depth.close_score >= self.depth_slow:
-            base = cruise * 0.55
-            turn = 0.4 if depth.close_score >= 0.58 else 0.55
+        # Also covers an unconfirmed stop: ease off instead of spinning
+        if blocked or cs >= self.depth_slow or depth.close_score >= self.depth_slow:
+            fwd = min(cruise, max(self.min_forward, cruise * 0.6))
+            inner = fwd * 0.35
             if depth.steer_bias < -0.08:
-                return NavCommand(base * turn, base, "arc right — depth", info)
+                return NavCommand(fwd, inner, "arc right — depth", info)
             if depth.steer_bias > 0.08:
-                return NavCommand(base, base * turn, "arc left — depth", info)
-            return NavCommand(base * 0.45, base * 0.45, "slow — depth center", info)
+                return NavCommand(inner, fwd, "arc left — depth", info)
+            return NavCommand(fwd, fwd, "slow — depth center", info)
 
         return None
