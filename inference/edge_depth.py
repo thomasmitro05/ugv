@@ -135,8 +135,9 @@ class EdgeDepth:
 
     def _summarize(self, close: np.ndarray) -> DepthInfo:
         h, w = close.shape
-        y0, y1 = int(h * 0.40), int(h * 0.95)
-        x0, x1 = int(w * 0.20), int(w * 0.80)
+        # Danger zone (fractions of frame): tune here + matching rectangle in draw_depth_overlay
+        y0, y1 = int(h * 0.70), int(h * 0.95)
+        x0, x1 = int(w * 0.30), int(w * 0.70)
         zone = close[y0:y1, x0:x1]
         if zone.size == 0:
             return DepthInfo(0, 0, 0, 0, 0, map_h=h, map_w=w)
@@ -174,5 +175,5 @@ def draw_depth_overlay(frame, close_map: Optional[np.ndarray], alpha: float = 0.
     color = cv2.applyColorMap(heat, cv2.COLORMAP_TURBO)
     out = cv2.addWeighted(frame, 1.0 - alpha, color, alpha, 0)
     # danger zone outline
-    cv2.rectangle(out, (int(w * 0.2), int(h * 0.40)), (int(w * 0.8), int(h * 0.95)), (0, 255, 255), 1)
+    cv2.rectangle(out, (int(w * 0.30), int(h * 0.70)), (int(w * 0.70), int(h * 0.95)), (0, 255, 255), 1)
     return out
