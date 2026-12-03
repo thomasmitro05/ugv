@@ -20,6 +20,44 @@ DEFAULT_MODEL = ROOT / "models" / "depth_anything_v2_small.onnx"
 _MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32).reshape(1, 1, 3)
 _STD = np.array([0.229, 0.224, 0.225], dtype=np.float32).reshape(1, 1, 3)
 
+# Forward corridor (trapezoid / reverse cone) in frame fractions.
+# Wide near the robot (bottom), narrow farther ahead (top). Near rows weigh more.
+ZONE_Y_TOP = 0.45
+ZONE_Y_BOT = 0.90
+ZONE_HALF_W_TOP = 0.20   # half-width at far edge → ~40% of frame
+ZONE_HALF_W_BOT = 0.50   # half-width at near edge → full width
+ZONE_WEIGHT_TOP = 0.35   # row weight at far edge (top)
+ZONE_WEIGHT_BOT = 1.00   # row weight at near edge (bottom)
+
+
+def _zone_ys(h: int) -> tuple[int, int]:
+    y0 = int(h * ZONE_Y_TOP)
+    y1 = int(h * ZONE_Y_BOT)
+    return y0, max(y0 + 1, y1)
+
+
+def _half_w_frac(t: float) -> float:
+    """t=0 at top (far), t=1 at bottom (near)."""
+    return ZONE_HALF_W_TOP + t * (ZONE_HALF_W_BOT - ZONE_HALF_W_TOP)
+
+
+def _trap_corners(h: int, w: int) -> np.ndarray:
+    """Four corners of the cyan trapezoid (int32 Nx1x2 for polylines)."""
+    y0, y1 = _zone_ys(h)
+    cx = 0.5 * w
+    hw_top = _half_w_frac(0.0) * w
+    hw_bot = _half_w_frac(1.0) * w
+    pts = np.array(
+        [
+            [cx - hw_top, y0],
+            [cx + hw_top, y0],
+            [cx + hw_bot, y1],
+            [cx - hw_bot, y1],
+        ],
+        dtype=np.int32,
+    )
+    return pts.reshape(-1, 1, 2)
+
 
 @dataclass
 class DepthInfo:
@@ -134,26 +172,45 @@ class EdgeDepth:
         return np.ascontiguousarray(x, dtype=np.float32)
 
     def _summarize(self, close: np.ndarray) -> DepthInfo:
+        """Score a trapezoid corridor: wide near, narrow far; near rows weigh more."""
         h, w = close.shape
-        # Danger zone (fractions of frame): tune here + matching rectangle in draw_depth_overlay
-        # Cap bottom at 0.90 to reduce near-floor dominating the score
-        y0, y1 = int(h * 0.45), int(h * 0.90)
-        x0, x1 = 0, w
-        zone = close[y0:y1, x0:x1]
-        if zone.size == 0:
+        y0, y1 = _zone_ys(h)
+        zone_h = y1 - y0
+        if zone_h <= 0 or w <= 0:
             return DepthInfo(0, 0, 0, 0, 0, map_h=h, map_w=w)
-        thirds = max(1, zone.shape[1] // 3)
-        left = zone[:, :thirds]
-        center = zone[:, thirds:2 * thirds]
-        right = zone[:, 2 * thirds:]
 
-        def score(roi: np.ndarray) -> float:
-            # 75th percentile: less sensitive to a few near-floor pixels than 85th
-            return float(np.percentile(roi, 75))
+        ys = np.arange(y0, y1, dtype=np.float32)
+        t = (ys - y0) / float(max(1, zone_h - 1))  # 0 far → 1 near
+        half_w = _half_w_frac(t) * w
+        cx = 0.5 * w
+        x_left = np.clip(np.floor(cx - half_w).astype(np.int32), 0, w - 1)
+        x_right = np.clip(np.ceil(cx + half_w).astype(np.int32), 0, w)
 
-        ls, cs, rs = score(left), score(center), score(right)
-        close_score = max(cs, 0.5 * (ls + rs) * 0.5 + 0.5 * cs)
-        # steer away from the more-blocked side
+        # Row weights: far (top) lighter, near (bottom) heavier
+        row_w = ZONE_WEIGHT_TOP + t * (ZONE_WEIGHT_BOT - ZONE_WEIGHT_TOP)
+
+        xs = np.arange(w, dtype=np.int32)
+        # Broadcast mask: (zone_h, w)
+        mask = (xs[None, :] >= x_left[:, None]) & (xs[None, :] < x_right[:, None])
+        band = close[y0:y1, :]
+        weights = np.where(mask, row_w[:, None], 0.0).astype(np.float32)
+
+        # Left / center / right by x thirds of the full frame (corridor still masked)
+        t1, t2 = w // 3, 2 * w // 3
+
+        def band_score(x0b: int, x1b: int) -> float:
+            m = weights[:, x0b:x1b]
+            v = band[:, x0b:x1b]
+            s = float(m.sum())
+            if s < 1e-6:
+                return 0.0
+            # Weighted closeness — emphasizes near rows and in-corridor pixels
+            return float(np.clip((m * v).sum() / s, 0.0, 1.0))
+
+        ls = band_score(0, t1)
+        cs = band_score(t1, t2)
+        rs = band_score(t2, w)
+        close_score = max(cs, 0.25 * ls + 0.5 * cs + 0.25 * rs)
         steer = float(np.clip(rs - ls, -1.0, 1.0))
         return DepthInfo(
             close_score=float(np.clip(close_score, 0, 1)),
@@ -175,6 +232,5 @@ def draw_depth_overlay(frame, close_map: Optional[np.ndarray], alpha: float = 0.
         heat = cv2.resize(heat, (w, h))
     color = cv2.applyColorMap(heat, cv2.COLORMAP_TURBO)
     out = cv2.addWeighted(frame, 1.0 - alpha, color, alpha, 0)
-    # danger zone outline
-    cv2.rectangle(out, (0, int(h * 0.45)), (w - 1, int(h * 0.90)), (0, 255, 255), 1)
+    cv2.polylines(out, [_trap_corners(h, w)], isClosed=True, color=(0, 255, 255), thickness=2)
     return out
