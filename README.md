@@ -37,7 +37,8 @@ Override device with `--camera /dev/video0` if needed.
 
 Creeps forward at the dashboard cruise speed; **depth** dodges generic nearby
 geometry (boxes, walls, cones-ish); **YOLO** still reacts to known COCO objects
-(person, chair, …). Not tape/maze navigation.
+(person, chair, …). If something is too close to spin safely, Auto **reverses**
+(with a turn bias toward open space) then continues. Not tape/maze navigation.
 
 | Tier | Depth | Detector | Status |
 |------|--------|----------|--------|

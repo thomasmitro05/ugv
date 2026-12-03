@@ -102,6 +102,7 @@ class Autonomy:
         with self._lock:
             if self._running:
                 return True, "already running"
+            self.nav.reset()
             self._running = True
             self._error = None
             self._thread = threading.Thread(target=self._loop, daemon=True)
@@ -111,6 +112,7 @@ class Autonomy:
     def stop(self, send_stop: bool = True):
         with self._lock:
             self._running = False
+        self.nav.reset()
         if send_stop:
             try:
                 self._send(self._stop_cmd)
