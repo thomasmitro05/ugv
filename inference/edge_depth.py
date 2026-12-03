@@ -21,11 +21,11 @@ _MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32).reshape(1, 1, 3)
 _STD = np.array([0.229, 0.224, 0.225], dtype=np.float32).reshape(1, 1, 3)
 
 # Forward corridor (trapezoid) tuned for ~8" chassis / ~10" look-ahead.
-# Short vertical band = ignore stuff farther than ~bumper+10"; narrow = robot width.
+# Short vertical band; full width; extends to bottom of frame.
 ZONE_Y_TOP = 0.62       # far edge of near field (higher = closer-only)
-ZONE_Y_BOT = 0.92
-ZONE_HALF_W_TOP = 0.12  # ~24% width at far edge of zone
-ZONE_HALF_W_BOT = 0.28  # ~56% width near bumper (8" + small margin, not full frame)
+ZONE_Y_BOT = 1.00       # all the way to bottom of screen
+ZONE_HALF_W_TOP = 0.50  # full width at far edge of zone
+ZONE_HALF_W_BOT = 0.50  # full width at near edge
 ZONE_WEIGHT_TOP = 0.40
 ZONE_WEIGHT_BOT = 1.00
 
