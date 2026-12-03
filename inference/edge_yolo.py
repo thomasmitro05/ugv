@@ -210,8 +210,6 @@ def draw_detections(frame, detections: list[Detection], reason: str = ""):
     if cv2 is None or frame is None:
         return frame
     out = frame.copy()
-    h, w = out.shape[:2]
-    cv2.rectangle(out, (int(w * 0.2), int(h * 0.35)), (int(w * 0.8), h - 2), (80, 80, 80), 1)
     for d in detections:
         p1 = (int(d.x1), int(d.y1))
         p2 = (int(d.x2), int(d.y2))

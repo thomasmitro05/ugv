@@ -7,3 +7,4 @@ logs/
 yolo11n.onnx
 models/depth_anything_v2_small.onnx
 !models/yolo11n.onnx
+nohup.out

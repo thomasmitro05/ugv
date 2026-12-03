@@ -27,9 +27,9 @@ class ObstacleNavigator:
     def __init__(self, cruise_speed: float = 0.12, max_speed: float = 0.3):
         self.cruise_speed = cruise_speed
         self.max_speed = max_speed
-        # depth thresholds on closeness 0..1
-        self.depth_stop = 0.72
-        self.depth_slow = 0.48
+        # depth thresholds on closeness 0..1 (lower = react sooner)
+        self.depth_stop = 0.62
+        self.depth_slow = 0.40
         self.backup_duration = 1.25  # seconds of reverse once triggered
         self._backup_until = 0.0
         self._backup_steer = 0.0  # same sign convention as depth.steer_bias
