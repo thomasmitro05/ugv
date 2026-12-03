@@ -3,12 +3,12 @@
 # Prefer: ./safe_pull.sh  (handles sudo + nohup)
 # Usage:
 #   ./pull_via_wifi.sh
-#   ./pull_via_wifi.sh --ssid netplan-wlan0-Cumpstone
+#   ./pull_via_wifi.sh --ssid BobcatNet
 #   ./pull_via_wifi.sh -s "My Other Wifi"
 
-set -euo pipefail
+# No `set -e`: any failure must still fall through to restoring the Hotspot.
+set -uo pipefail
 trap '' HUP
-trap '[[ -n "${SUDO_KEEP_PID:-}" ]] && kill "$SUDO_KEEP_PID" 2>/dev/null || true' EXIT
 
 HOTSPOT_CONN="${HOTSPOT_CONN:-Hotspot}"
 REPO_DIR="${REPO_DIR:-$HOME/ugv}"
@@ -37,15 +37,22 @@ done
 exec >>"$LOG" 2>&1
 echo "===== $(date) ssid=$SSID ====="
 
+restore() {
+  sudo nmcli connection down "$SSID" 2>/dev/null || true
+  for _ in 1 2 3; do
+    sudo nmcli connection up "$HOTSPOT_CONN" && break
+    echo "hotspot failed to come up, retrying…"
+    sleep 5
+  done
+  [[ -n "${SUDO_KEEP_PID:-}" ]] && kill "$SUDO_KEEP_PID" 2>/dev/null || true
+  echo "===== done $(date) ====="
+}
+trap restore EXIT
+
 sudo nmcli connection down "$HOTSPOT_CONN" || true
-sudo nmcli connection up "$SSID"
-sleep "$WAIT_SEC"
-
-cd "$REPO_DIR"
-git pull || echo "git pull failed"
-
-sudo nmcli connection down "$SSID" || true
-sudo nmcli connection up "$HOTSPOT_CONN"
-
-echo "===== done $(date) ====="
-[[ -n "${SUDO_KEEP_PID:-}" ]] && kill "$SUDO_KEEP_PID" 2>/dev/null || true
+if sudo nmcli connection up "$SSID"; then
+  sleep "$WAIT_SEC"
+  git -C "$REPO_DIR" pull || echo "git pull failed"
+else
+  echo "could not join '$SSID' — not in range? use --ssid <name>"
+fi

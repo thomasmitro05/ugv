@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One command from hotspot SSH: cache sudo, background pull, then rejoin ugv-pi.
 # Usage:  ./safe_pull.sh
-#         ./safe_pull.sh --ssid netplan-wlan0-Cumpstone
+#         ./safe_pull.sh --ssid BobcatNet      (default: netplan-wlan0-Cumpstone)
 set -euo pipefail
 cd "$(dirname "$0")"
 chmod +x pull_via_wifi.sh 2>/dev/null || true
