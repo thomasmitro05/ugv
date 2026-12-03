@@ -8,12 +8,15 @@ count as obstacles.
 from __future__ import annotations
 
 import json
+import logging
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
 import numpy as np
+
+log = logging.getLogger("ugv.depth")
 
 try:
     import cv2
@@ -134,7 +137,7 @@ class EdgeDepth:
         self.threads = threads
         self._session = None
         self._input_name = "pixel_values"
-        self._error: Optional[str] = None
+        self._err: Optional[str] = None
         self._floor: dict[str, Optional[np.ndarray]] = {}
         self.last_inference_ms: Optional[float] = None
         self.last_depth: Optional[np.ndarray] = None  # HxW obstacle map 0..1
@@ -152,6 +155,19 @@ class EdgeDepth:
     @property
     def error(self) -> Optional[str]:
         return self._error
+
+    @property
+    def _error(self) -> Optional[str]:
+        return self._err
+
+    @_error.setter
+    def _error(self, msg: Optional[str]):
+        """Errors repeat every frame, so only changes are logged."""
+        prev, self._err = self._err, msg
+        if msg and msg != prev:
+            log.warning("depth %s: %s", self.model_id, msg)
+        elif prev and not msg:
+            log.info("depth %s ok again", self.model_id)
 
     @property
     def floor_calibrated(self) -> bool:
@@ -186,11 +202,13 @@ class EdgeDepth:
             if self.threads:
                 opts.intra_op_num_threads = self.threads
             available = ort.get_available_providers()
-            providers = [p for p in self.providers if p in available] or ["CPUExecutionProvider"]
+            providers = [p for p in self.providers
+                         if (p[0] if isinstance(p, tuple) else p) in available] or ["CPUExecutionProvider"]
             self._session = ort.InferenceSession(str(path), sess_options=opts, providers=providers)
             self._input_name = self._session.get_inputs()[0].name
             self.model_name = str(path)
             self._error = None
+            log.info("depth model %s loaded (%s)", self.model_id, ", ".join(self._session.get_providers()))
             return True
         except Exception as e:
             self._error = f"failed to load depth ONNX: {e}"

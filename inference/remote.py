@@ -19,6 +19,10 @@ from urllib.parse import urlparse
 
 import numpy as np
 
+import ugv_log
+
+log = ugv_log.get("ugv.remote")
+
 try:
     import cv2
 except ImportError:  # pragma: no cover
@@ -94,6 +98,8 @@ class RemoteTier:
                 self.url = url
             self.failures, self.down, self._ok_streak = 0, False, 0
             self.rtt_ms = self.net_ms = None
+            log.info("%s server at %s", self.name, url)
+            ugv_log.event("remote", tier=self.name, state="registered", url=url)
 
     @property
     def registered(self) -> bool:
@@ -153,6 +159,8 @@ class RemoteTier:
         self._ok_streak = 0
         if self.failures >= self.fail_limit and not self.down:
             self.down = True
+            log.warning("%s marked down after %d failures: %s", self.name, self.failures, err)
+            ugv_log.event("remote", tier=self.name, state="down", error=err)
 
     def infer_depth(self, frame) -> Optional[RemoteResult]:
         """One frame → disparity. Returns None (and counts a failure) on any problem."""
@@ -219,6 +227,8 @@ class RemoteTier:
                 if self._ok_streak >= self.recover_ok:
                     self.down, self.failures, self._ok_streak = False, 0, 0
                     self.last_error = None
+                    log.info("%s recovered", self.name)
+                    ugv_log.event("remote", tier=self.name, state="recovered")
             else:
                 self.failures = 0
 

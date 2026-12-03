@@ -22,7 +22,7 @@ class FakeLocal:
 
 def main():
     local, ctx = FakeLocal(), {}
-    s = S.Scheduler(local, lambda: ctx, log_path=None)
+    s = S.Scheduler(local, lambda: ctx)
     s.config.switch_confirm, s.config.min_hold_s = 1, 0.0
     s.report_edge(420)
 

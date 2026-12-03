@@ -10,12 +10,32 @@ import threading
 import time
 from typing import Any, Callable, Optional
 
+import ugv_log
 from inference.edge_depth import EdgeDepth, draw_depth_overlay
 from inference.edge_yolo import EdgeYOLO, draw_detections
 from inference.remote import RemoteTier
 from nav.heading import HeadingTracker, analyze_spin
 from nav.obstacle import ObstacleNavigator, NavCommand
 from scheduler import Scheduler
+
+log = ugv_log.get("ugv.auto")
+
+
+def _deg(rad: Optional[float]) -> Optional[float]:
+    return None if rad is None else round(math.degrees(rad), 1)
+
+
+def _cmd_class(cmd: NavCommand) -> str:
+    """Coarse manoeuvre type; a change into anything but "drive" takes a snapshot."""
+    if abs(cmd.left) < 1e-3 and abs(cmd.right) < 1e-3:
+        return "stop"
+    if cmd.left < 0 and cmd.right < 0:
+        return "backup"
+    if cmd.left * cmd.right < 0:
+        return "pivot"
+    if cmd.heading is not None and abs(cmd.heading) >= 0.6:
+        return "hard_turn"
+    return "drive"
 
 
 class Autonomy:
@@ -40,8 +60,9 @@ class Autonomy:
         self.camera = camera
         self._request_imu = request_imu
         self.heading = HeadingTracker()
-        self._imu_log = None   # /tmp/ugv-imu.log while Auto runs
-        self._imu_logged_keys = False
+        self._run_t0 = 0.0
+        self._frames = 0
+        self._cmd_cls = "drive"
         self._send = send_cmd
         self._is_estopped = is_estopped
         self._set_deadline = set_deadline
@@ -78,24 +99,13 @@ class Autonomy:
         except (TypeError, ValueError):
             return
         self.heading.on_yaw(y)
-        log = self._imu_log
-        if log is not None:
-            try:
-                if not self._imu_logged_keys:
-                    log.write(f"# first IMU message: {msg}\n")
-                    self._imu_logged_keys = True
-                h, g = self.heading.heading, self.heading.goal
-                err = self.heading.error_right()
-                cmd = self._last_cmd
-                log.write(
-                    f"{time.monotonic():.2f} raw_y={y} "
-                    f"hdg={'-' if h is None else f'{math.degrees(h):.1f}'} "
-                    f"goal={'-' if g is None else f'{math.degrees(g):.1f}'} "
-                    f"err={'-' if err is None else f'{math.degrees(err):.1f}'} "
-                    f"L={cmd.left:.2f} R={cmd.right:.2f} rej={self.heading.rejected} | {cmd.reason}\n"
-                )
-            except (OSError, ValueError):
-                pass
+        if self._running:
+            ugv_log.event("imu", raw_y=y, hdg=_deg(self.heading.heading), goal=_deg(self.heading.goal),
+                          err=_deg(self.heading.error_right()), rej=self.heading.rejected)
+
+    @property
+    def running(self) -> bool:
+        return self._running
 
     def calibrate_heading(self, speed: float = 0.1, spin_sec: float = 1.2) -> tuple[bool, str]:
         """Pivot right in place briefly and learn the IMU yaw sign/units."""
@@ -259,28 +269,40 @@ class Autonomy:
                 return True, "already running"
             self.nav.reset()
             self.heading.start()
-            try:
-                self._imu_log = open("/tmp/ugv-imu.log", "w", buffering=1)
-                self._imu_logged_keys = False
-            except OSError:
-                self._imu_log = None
+            local = self.local.status()
+            ugv_log.run_start(
+                strategy=self.scheduler.strategy, cruise_speed=self.nav.cruise_speed,
+                max_speed=self.max_speed, edge_model=self.depth.model_id,
+                local_model=local.get("model"), local_state=local["state"],
+                edge_ms=self.scheduler.edge_ms, local_ms=local.get("latency_ms"),
+                floor_calibrated_edge=self.depth.floor_calibrated,
+                heading_calibrated=self.heading.calibrated, goal=_deg(self.heading.goal),
+                scheduler_config=self.scheduler.status()["config"],
+                nav={k: v for k, v in vars(self.nav).items()
+                     if not k.startswith("_") and isinstance(v, (int, float))},
+            )
+            self._run_t0 = time.monotonic()
+            self._frames = 0
+            self._cmd_cls = "drive"
             self._running = True
             self._error = None
             self._thread = threading.Thread(target=self._loop, daemon=True)
             self._thread.start()
+        log.info("Auto started (%s, %.2f m/s)", self.scheduler.strategy, self.nav.cruise_speed)
+        frame = self.camera.get_frame()
+        ugv_log.snapshot(frame, "start", force=True)
         return True, f"auto started ({self.scheduler.strategy})"
 
-    def stop(self, send_stop: bool = True):
+    def stop(self, send_stop: bool = True, reason: str = "stopped"):
         with self._lock:
-            self._running = False
+            was_running, self._running = self._running, False
         self.nav.reset()
         self.heading.stop()
-        log, self._imu_log = self._imu_log, None
-        if log is not None:
-            try:
-                log.close()
-            except OSError:
-                pass
+        if was_running:
+            dur = time.monotonic() - self._run_t0
+            log.info("Auto stopped (%s) after %.1f s", reason, dur)
+            ugv_log.run_end(reason=reason, duration_s=round(dur, 1), frames=self._frames,
+                            error=self._error)
         if send_stop:
             try:
                 self._send(self._stop_cmd)
@@ -310,7 +332,15 @@ class Autonomy:
 
     def _perceive(self):
         """Depth + nav on its own thread: inference (~0.4 s on the Pi) must not
-        delay the heartbeat, or the 0.45 s watchdog stops the motors mid-run."""
+        delay the heartbeat, or the 0.45 s watchdog stops the motors mid-run.
+        If it crashes, commands go stale and the drive loop stops the robot."""
+        try:
+            self._perceive_loop()
+        except Exception as e:
+            self._error = f"perception crashed: {type(e).__name__}: {e}"
+            log.exception("perception crashed")
+
+    def _perceive_loop(self):
         while True:
             with self._lock:
                 if not self._running:
@@ -318,23 +348,57 @@ class Autonomy:
             t0 = time.monotonic()
             frame = self.camera.get_frame()
             if frame is None:
+                if self._error != "waiting for camera frame":
+                    log.warning("Auto: waiting for camera frame")
                 self._error = "waiting for camera frame"
                 time.sleep(0.05)
                 continue
             h, w = frame.shape[:2]
+            goal_err = self.heading.error_right()
             depth_info = self._depth(frame)
             if depth_info is None and self.tier == "local":
                 cmd = NavCommand(0.0, 0.0, f"Local unavailable — stopped ({self.local.last_error or 'no server'})")
             else:
-                cmd = self.nav.compute(w, h, depth=depth_info,
-                                       goal_err=self.heading.error_right())
+                cmd = self.nav.compute(w, h, depth=depth_info, goal_err=goal_err)
             with self._lock:
                 self._last_cmd = cmd
                 self._cmd_time = time.monotonic()
             self._error = None
             self.cycle_ms = (time.monotonic() - t0) * 1000.0
+            try:
+                self._log_frame(frame, depth_info, cmd, goal_err)
+            except Exception:
+                log.exception("frame logging failed")
             period = self.local_period if self.tier == "local" else self.infer_period
             time.sleep(max(0.0, period - (time.monotonic() - t0)))
+
+    def _log_frame(self, frame, depth_info, cmd: NavCommand, goal_err: Optional[float]):
+        self._frames += 1
+        last = self.scheduler.last
+        ugv_log.event(
+            "frame", n=self._frames, tier=self.tier,
+            model=self.depth.last_model_id,
+            infer_ms=None if depth_info is None or depth_info.inference_ms is None
+            else round(depth_info.inference_ms, 1),
+            cycle_ms=round(self.cycle_ms, 1),
+            fallback=bool(last and last.fallback_used),
+            clear=None if depth_info is None else [round(float(c), 2) for c in depth_info.clearance],
+            close=None if depth_info is None else round(float(depth_info.close_score), 2),
+            L=round(cmd.left, 3), R=round(cmd.right, 3),
+            steer=None if cmd.heading is None else round(float(cmd.heading), 2),
+            goal_err=_deg(goal_err), speed=self.nav.cruise_speed, reason=cmd.reason,
+        )
+        cls = "local_stop" if depth_info is None and self.tier == "local" else _cmd_class(cmd)
+        if cls != self._cmd_cls and cls != "drive":
+            dm = self.depth.last_depth
+            dm = None if dm is None or depth_info is None else dm.copy()
+            clr = None if depth_info is None else list(depth_info.clearance)
+
+            def annotate(f, dm=dm, clr=clr, hd=cmd.heading, reason=cmd.reason):
+                return draw_detections(draw_depth_overlay(f, dm, clr, hd), [], reason=reason)
+
+            ugv_log.snapshot(frame, cls, annotate=annotate)
+        self._cmd_cls = cls
 
     def _loop(self):
         last_send = 0.0
@@ -350,7 +414,7 @@ class Autonomy:
                 cmd, cmd_age = self._last_cmd, time.monotonic() - self._cmd_time
             if self._is_estopped():
                 self._error = "stopped by E-STOP"
-                self.stop(send_stop=True)
+                self.stop(send_stop=True, reason="estop")
                 break
 
             now = time.monotonic()
@@ -371,7 +435,8 @@ class Autonomy:
                     last_send = now
                 except Exception as e:
                     self._error = str(e)
-                    self.stop(send_stop=False)
+                    log.error("Auto: motor command failed: %s", e)
+                    self.stop(send_stop=False, reason="send_error")
                     break
 
             time.sleep(0.02)

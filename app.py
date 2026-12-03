@@ -2,11 +2,13 @@
    python app.py --mock                 # no robot attached, commands are only printed
    python app.py                        # auto-picks GPIO UART (Pi 5: ttyAMA0, older: serial0)
    python app.py --port /dev/ttyAMA0    # force a port (or /dev/ttyUSB0 over USB)
+   python app.py --verbose              # also print every motor command
 """
 import argparse, json, os, threading, time
 from flask import Flask, Response, jsonify, request, send_from_directory
 
 import context_monitor
+import ugv_log
 from autonomy import Autonomy
 from camera import Camera
 from inference.remote import RemoteTier
@@ -44,7 +46,13 @@ p.add_argument("--local-url", default=None,
                help="fixed Local-tier server URL (default: the server announces itself)")
 p.add_argument("--strategy", default="auto", choices=["auto", "edge", "local"],
                help="scheduler strategy at startup (changeable on the dashboard)")
+p.add_argument("--verbose", action="store_true", help="print debug lines (every motor command)")
+p.add_argument("--log-cap-mb", type=float, default=300,
+               help="max size of unsent logs kept on the Pi (oldest deleted first)")
 args = p.parse_args()
+
+ugv_log.setup(verbose=args.verbose, health_fn=lambda: health(), outbox_cap_mb=args.log_cap_mb)
+log = ugv_log.get("ugv.app")
 
 cam = Camera(args.camera, args.camera_width, args.camera_height, args.camera_fps)
 
@@ -133,7 +141,7 @@ def send(msg, force=False, track=True):
             raise RuntimeError("E-STOP active - press Restart")
         if track:
             last_cmd = msg
-            print("->", msg)
+            log.debug("-> %s", msg)
         if ser:
             ser.write(json.dumps(msg).encode() + b"\n")
 
@@ -149,14 +157,19 @@ def watchdog():
         time.sleep(0.05)
         if deadline and time.monotonic() > deadline:
             deadline = 0.0
+            in_auto = "auto" in globals() and auto.running
+            if in_auto:
+                log.warning("watchdog stopped the motors during Auto (no command for 0.45 s)")
+            ugv_log.event("watchdog_stop", auto=in_auto)
             try: send(STOP, force=True)
-            except Exception: pass
+            except Exception as e: log.error("watchdog STOP failed: %s", e)
 threading.Thread(target=watchdog, daemon=True).start()
 
 
 def serial_reader():
     """Drain ESP32 feedback for battery (T:1001 continuous / T:70 INA219)."""
     buf = b""
+    last_serial_warn = 0.0
     while ser:
         try:
             with lock:
@@ -179,7 +192,11 @@ def serial_reader():
                 _update_battery(msg, src)
                 if isinstance(msg, dict) and "auto" in globals():
                     auto.on_feedback(msg)
-        except Exception:
+        except Exception as e:
+            now = time.monotonic()
+            if now - last_serial_warn > 10:
+                last_serial_warn = now
+                log.warning("serial read error: %s", e)
             time.sleep(0.2)
 
 
@@ -230,6 +247,30 @@ auto = Autonomy(
 )
 auto.set_strategy(args.strategy)
 cam.set_annotator(auto.annotate)
+ugv_log.start_uploader(local, busy_fn=lambda: auto.running)
+
+
+def health():
+    """Logged every 5 s by ugv_log."""
+    loc = local.status()
+    return {
+        "cpu_pct": context_monitor.cpu_percent(),
+        "temp_c": context_monitor.gpu_info()["temp_c"],
+        "mem": context_monitor.memory_info(),
+        "battery_pct": battery["percent"],
+        "battery_v": battery["voltage_v"],
+        "estopped": estopped,
+        "auto": auto.running,
+        "tier": auto.tier,
+        "local": loc["state"],
+        "local_ms": loc["latency_ms"],
+        "camera": cam.status().get("error") or "ok",
+    }
+
+
+ugv_log.event("app_start", mock=args.mock, port=None if args.mock else args.port,
+              max_speed=args.max_speed, strategy=args.strategy, depth_model=args.depth_model)
+log.info("dashboard starting (%s)", "mock" if args.mock else args.port)
 
 app = Flask(__name__, static_folder="static")
 
@@ -268,6 +309,7 @@ def context():
         "model": st["depth_model"],
     }
     snap["scheduler"] = st["scheduler"]
+    snap["logs"] = ugv_log.status()
     return jsonify(snap)
 
 @app.post("/api/local/hello")
@@ -285,7 +327,9 @@ def local_hello():
 def scheduler_config():
     """Read or change scheduler thresholds, e.g. {"default_tier": "local", "max_latency_ms": 300}."""
     if request.method == "POST":
-        ok, msg = auto.scheduler.update_config(request.get_json(silent=True) or {})
+        values = request.get_json(silent=True) or {}
+        ok, msg = auto.scheduler.update_config(values)
+        ugv_log.event("scheduler_config", ok=ok, values=values, msg=msg)
         if not ok:
             return jsonify(ok=False, error=msg), 400
     return jsonify(ok=True, config=auto.scheduler.status()["config"])
@@ -296,6 +340,7 @@ def auto_strategy():
     b = request.get_json(silent=True) or {}
     if not auto.set_strategy(str(b.get("strategy", ""))):
         return jsonify(ok=False, error="strategy must be auto, edge or local"), 400
+    ugv_log.event("strategy", strategy=auto.scheduler.strategy)
     return jsonify(ok=True, **auto.status())
 
 @app.get("/api/camera/status")
@@ -333,17 +378,21 @@ def auto_start():
         except (TypeError, ValueError):
             return jsonify(ok=False, error="bad speed"), 400
     ok, msg = auto.start(cruise_speed=cruise)
+    if not ok:
+        log.warning("Auto start refused: %s", msg)
     return jsonify(ok=ok, message=msg, **auto.status()), (200 if ok else 503)
 
 @app.post("/api/auto/stop")
 def auto_stop():
-    auto.stop(send_stop=True)
+    auto.stop(send_stop=True, reason="user")
     return jsonify(ok=True, **auto.status())
 
 @app.post("/api/auto/calibrate")
 def auto_calibrate():
     """Record the empty-floor depth profile (point the robot at clear floor first)."""
     ok, msg = auto.calibrate_floor()
+    ugv_log.event("calibrate", kind="floor", ok=ok, msg=msg)
+    log.info("floor calibration: %s", msg)
     return jsonify(ok=ok, message=msg, **auto.status()), (200 if ok else 409)
 
 @app.post("/api/auto/calibrate_heading")
@@ -352,6 +401,8 @@ def auto_calibrate_heading():
     if args.mock:
         return jsonify(ok=False, error="no robot in --mock"), 503
     ok, msg = auto.calibrate_heading()
+    ugv_log.event("calibrate", kind="heading", ok=ok, msg=msg)
+    log.info("heading calibration: %s", msg)
     return jsonify(ok=ok, message=msg, **auto.status()), (200 if ok else 409)
 
 @app.post("/api/auto/speed")
@@ -363,17 +414,25 @@ def auto_speed():
     except (TypeError, ValueError):
         return jsonify(ok=False, error="bad speed"), 400
     auto.set_cruise_speed(s)
+    ugv_log.event("speed", speed=s, auto=auto.running)
     return jsonify(ok=True, **auto.status())
+
+last_drive = {"key": None, "t": 0.0}
 
 @app.post("/api/drive")
 def drive():
     global deadline
-    if auto.status()["running"]:
-        auto.stop(send_stop=False)
+    if auto.running:
+        auto.stop(send_stop=False, reason="manual_override")
     b = request.get_json(silent=True) or {}
     if b.get("direction") not in DIRS: return jsonify(ok=False, error="bad direction"), 400
     s = max(0.0, min(float(b.get("speed", 0.1)), args.max_speed))
     l, r = DIRS[b["direction"]]
+    key = (b["direction"], s)
+    now = time.monotonic()
+    if key != last_drive["key"] or now - last_drive["t"] > 1.0:   # held buttons repeat; log changes only
+        ugv_log.event("drive", direction=b["direction"], speed=s)
+    last_drive.update(key=key, t=now)
     try: send(speed_cmd(l * s, r * s))
     except Exception as e: return jsonify(ok=False, error=str(e)), 409
     deadline = time.monotonic() + 0.4
@@ -382,28 +441,35 @@ def drive():
 @app.post("/api/stop")
 def stop():
     global deadline
-    auto.stop(send_stop=False)
+    auto.stop(send_stop=False, reason="stop_button")
     deadline = 0.0
+    ugv_log.event("stop_button")
     try: send(STOP, force=True)
-    except Exception as e: return jsonify(ok=False, error=str(e)), 500
+    except Exception as e:
+        log.error("STOP failed: %s", e)
+        return jsonify(ok=False, error=str(e)), 500
     return jsonify(ok=True)
 
 @app.post("/api/estop")
 def estop():
     global estopped, deadline
-    auto.stop(send_stop=False)
+    auto.stop(send_stop=False, reason="estop")
     estopped, deadline = True, 0.0
     ok = True
     for _ in range(3):
         try: send(STOP, force=True)
         except Exception: ok = False
         time.sleep(0.02)
+    log.warning("E-STOP pressed%s", "" if ok else " (a STOP write failed)")
+    ugv_log.event("estop", ok=ok)
     return jsonify(ok=ok)
 
 @app.post("/api/rearm")
 def rearm():
     global estopped
     estopped = False
+    log.info("re-armed")
+    ugv_log.event("rearm")
     return jsonify(ok=True)
 
 if __name__ == "__main__":

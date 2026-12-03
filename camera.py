@@ -4,9 +4,12 @@ Target: Waveshare IMX335 5MP USB Camera (B) on /dev/video0 (UVC / V4L2).
 """
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from typing import Any, Callable, Generator, Optional
+
+log = logging.getLogger("ugv.camera")
 
 try:
     import cv2
@@ -28,9 +31,22 @@ class Camera:
         self._frame = None  # latest BGR ndarray
         self._thread: Optional[threading.Thread] = None
         self._running = False
-        self._error: Optional[str] = None
+        self._err: Optional[str] = None
         self._ok = False
         self._annotator: Optional[Annotator] = None
+
+    @property
+    def _error(self) -> Optional[str]:
+        return self._err
+
+    @_error.setter
+    def _error(self, msg: Optional[str]):
+        """Set every frame, so only changes are logged."""
+        prev, self._err = self._err, msg
+        if msg and msg != prev:
+            log.warning("camera %s: %s", self.device, msg)
+        elif prev and not msg:
+            log.info("camera %s ok again", self.device)
 
     def set_annotator(self, fn: Optional[Annotator]):
         """Optional BGR→BGR hook used by the MJPEG stream (e.g. draw YOLO boxes)."""

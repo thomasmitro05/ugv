@@ -15,18 +15,18 @@ Auto rules, first match wins (SDS §3.1.3, thresholds in SchedulerConfig):
 Leaving the current tier needs `switch_confirm` matching decisions in a row and
 at least `min_hold_s` since the last switch, except moving to Edge because Local
 broke (rules 1-2) or a frame failed, which is immediate.
-Decisions are logged to logs/scheduler.jsonl whenever the tier or reason changes.
+Decisions go to the event log ("scheduler" events) whenever the tier, rule,
+fallback or strategy changes.
 """
 from __future__ import annotations
 
-import json
 import time
 from collections import deque
 from dataclasses import asdict, dataclass, field
-from pathlib import Path
 from typing import Any, Callable, Optional
 
-ROOT = Path(__file__).resolve().parent
+import ugv_log
+
 STRATEGIES = ("auto", "edge", "local")
 
 
@@ -65,12 +65,10 @@ def _ema(old: Optional[float], new: float, a: float = 0.3) -> float:
 
 class Scheduler:
     def __init__(self, local, context_fn: Optional[Callable[[], dict]] = None,
-                 config: Optional[SchedulerConfig] = None,
-                 log_path: Optional[Path] = ROOT / "logs" / "scheduler.jsonl"):
+                 config: Optional[SchedulerConfig] = None):
         self.local = local
         self.context_fn = context_fn
         self.config = config or SchedulerConfig()
-        self.log_path = log_path
         self.strategy = "auto"
         self.edge_ms: Optional[float] = None   # Pi depth cycle time
         self.current = "edge"
@@ -203,15 +201,9 @@ class Scheduler:
         if key == self._logged_key:
             return
         self._logged_key = key
-        self.recent.appendleft(d.to_dict())
-        if self.log_path is None:
-            return
-        try:
-            self.log_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self.log_path, "a") as f:
-                f.write(json.dumps(d.to_dict()) + "\n")
-        except OSError:
-            pass
+        rec = d.to_dict()
+        self.recent.appendleft(rec)
+        ugv_log.event("scheduler", **rec)
 
     def status(self) -> dict[str, Any]:
         return {

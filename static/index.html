@@ -124,6 +124,9 @@
   <div class="metric"><span class="label">Local (nearby PC)</span><span class="value" id="c-local">not connected</span></div>
   <div class="metric"><span class="label">Cloud</span><span class="value" id="c-cloud">placeholder</span></div>
   <div class="metric"><span class="label">Link bandwidth</span><span class="value" id="c-bw">—</span></div>
+  <div class="section">Logs</div>
+  <div class="metric"><span class="label">Waiting to send to Mac</span><span class="value" id="c-logs">—</span></div>
+  <div class="metric"><span class="label">Last upload</span><span class="value" id="c-upload">—</span></div>
   <div class="section">Scheduler decisions</div>
   <div id="decisions"><div class="decision">none yet</div></div>
   <p id="ctx-age">Waiting for first sample…</p>
@@ -397,6 +400,22 @@ function renderContext(c) {
     ? 'placeholder'
     : (cloud.latency_ms == null ? (cloud.status || '—') : cloud.latency_ms.toFixed(1) + ' ms');
   $('c-bw').textContent = n.bandwidth_mbps == null ? '—' : n.bandwidth_mbps + ' Mbps';
+  const lg = c.logs || {};
+  if (lg.enabled) {
+    $('c-logs').textContent = lg.outbox_files + ' file' + (lg.outbox_files === 1 ? '' : 's')
+      + ' · ' + lg.outbox_mb + ' MB'
+      + (lg.disk_free_mb != null ? ' · disk free ' + (lg.disk_free_mb / 1024).toFixed(1) + ' GB' : '')
+      + (lg.paused ? ' · PAUSED (disk low)' : '')
+      + (lg.dropped ? ' · ' + lg.dropped + ' dropped' : '')
+      + (lg.outbox_pruned ? ' · ' + lg.outbox_pruned + ' deleted unsent' : '');
+    const up = lg.upload || {};
+    $('c-upload').textContent = (up.last_upload ? new Date(up.last_upload * 1000).toLocaleTimeString() : 'never')
+      + (up.sent ? ' · ' + up.sent + ' sent' : '')
+      + (up.error ? ' · error: ' + up.error : '');
+  } else {
+    $('c-logs').textContent = 'logging off';
+    $('c-upload').textContent = '—';
+  }
   $('ctx-age').textContent = 'Updated ' + new Date((c.ts || 0) * 1000).toLocaleTimeString()
     + (c.hostname ? ' · ' + c.hostname : '')
     + (c.mock ? ' · mock' : '');
