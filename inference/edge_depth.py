@@ -21,15 +21,14 @@ _MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32).reshape(1, 1, 3)
 _STD = np.array([0.229, 0.224, 0.225], dtype=np.float32).reshape(1, 1, 3)
 
 # Forward corridor: near-triangle (tiny tip, full base).
-# Low camera: collision-range objects sit mid-frame, so the tip must reach
-# higher than a naive "~10in" band or we ignore cans until we hit them.
-# Bottom = near (high weight); top = far (low weight).
-ZONE_Y_TOP = 0.32       # tip reaches mid/upper so close obstacles are inside
+# Balance: tip high enough to catch a close can, low enough to avoid walls
+# filling the cone and forcing endless backup (0.32 too tall, 0.62 too short).
+ZONE_Y_TOP = 0.50
 ZONE_Y_BOT = 1.00
-ZONE_HALF_W_TOP = 0.06  # ~12% width at tip
-ZONE_HALF_W_BOT = 0.50  # full width at bumper
-ZONE_WEIGHT_TOP = 0.15  # far tip counts little
-ZONE_WEIGHT_BOT = 1.00  # near base dominates
+ZONE_HALF_W_TOP = 0.06
+ZONE_HALF_W_BOT = 0.50
+ZONE_WEIGHT_TOP = 0.10  # tip almost ignored vs bumper rows
+ZONE_WEIGHT_BOT = 1.00
 
 
 def _zone_ys(h: int) -> tuple[int, int]:

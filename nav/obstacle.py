@@ -27,9 +27,9 @@ class ObstacleNavigator:
     def __init__(self, cruise_speed: float = 0.12, max_speed: float = 0.3):
         self.cruise_speed = cruise_speed
         self.max_speed = max_speed
-        # depth thresholds on closeness 0..1 (zone is near-field only; keep stop firm)
-        self.depth_stop = 0.70
-        self.depth_slow = 0.50
+        # Slightly firmer stop so far tip/wall relative-depth doesn't spam backup
+        self.depth_stop = 0.74
+        self.depth_slow = 0.52
         self.backup_duration = 0.85
         self.turn_after_backup = 1.1
         self.backup_cooldown = 2.5
