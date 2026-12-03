@@ -199,13 +199,24 @@ class EdgeDepth:
         t1, t2 = w // 3, 2 * w // 3
 
         def band_score(x0b: int, x1b: int) -> float:
-            m = weights[:, x0b:x1b]
-            v = band[:, x0b:x1b]
-            s = float(m.sum())
-            if s < 1e-6:
+            """High percentile of closeness in-mask so a solid obstacle isn't diluted by floor."""
+            m = weights[:, x0b:x1b].ravel()
+            v = band[:, x0b:x1b].ravel()
+            sel = m > 0
+            if not np.any(sel):
                 return 0.0
-            # Weighted closeness — emphasizes near rows and in-corridor pixels
-            return float(np.clip((m * v).sum() / s, 0.0, 1.0))
+            vv = v[sel]
+            ww = m[sel]
+            # Approximate weighted 90th percentile via top weighted mass
+            order = np.argsort(vv)
+            vv, ww = vv[order], ww[order]
+            cdf = np.cumsum(ww)
+            total = float(cdf[-1])
+            if total < 1e-6:
+                return 0.0
+            idx = int(np.searchsorted(cdf, 0.90 * total))
+            idx = min(idx, len(vv) - 1)
+            return float(np.clip(vv[idx], 0.0, 1.0))
 
         ls = band_score(0, t1)
         cs = band_score(t1, t2)
