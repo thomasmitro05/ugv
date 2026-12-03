@@ -38,7 +38,7 @@ class ObstacleNavigator:
         self.go_full = 0.85      # at/above this, full cruise speed
         # Robot half-width as a fraction of image width: wide at the bumper,
         # narrow at the look-ahead line (perspective)
-        self.body_half_near = 0.50
+        self.body_half_near = 0.55
         self.body_half_far = 0.125
         self.cam_half_fov = 0.87  # rad (~100° horizontal FOV): maps goal error to image position
         # Turning back to the goal in open space: a capped turn rate (rad/s),
@@ -57,7 +57,7 @@ class ObstacleNavigator:
         # driven past it, and keep turns gentle meanwhile (a hard turn swings
         # the tracked body's rear corner into it).
         self.edge_strips = 3
-        self.pass_dist = 0.3     # m driven past an edge obstacle before turning back
+        self.pass_dist = 0.3     # m driven past an edge obstacle before turning back freely
         self.pass_max_steer = 0.4
         # Beyond the image edge is unknown: count it as only partly clear, so
         # the robot turns through directions it can see instead of blind.
@@ -189,8 +189,10 @@ class ObstacleNavigator:
             center = float(np.clip(goal_err / self.cam_half_fov, -1.0, 1.0))
         score = fit - self.prefer_straight * np.abs(angles - center) \
             - self.prefer_current * np.abs(angles - self._heading)
+        # Progress past each edge obstacle: 0 = just lost sight of it, 1 = body clear
+        progress = {s: 1.0 - self._side_left[s] / self.pass_dist for s in passing}
         for s in passing:
-            score[np.sign(angles) == s] -= 0.5
+            score[np.sign(angles) == s] -= 0.5 * (1.0 - progress[s])
         best = int(np.argmax(score))
         best_fit = float(fit[best])
 
@@ -216,7 +218,13 @@ class ObstacleNavigator:
         if toward_goal and goal_err is not None:
             rate = float(np.clip(self.goal_gain * goal_err, -self.goal_max_rate, self.goal_max_rate))
             a = float(np.clip(rate * self.track_width / (2 * v * self.steer_gain), -1.0, 1.0))
-        steer = float(np.clip(a, -self.pass_max_steer, self.pass_max_steer)) if passing else a
+        steer = a
+        for s in passing:
+            # Turning away swings the rear corner into it; turning toward it
+            # swings the front corner in. Allow the turn back to grow as the body clears.
+            toward = self.pass_max_steer * max(0.25, progress[s])
+            lo, hi = (-toward, self.pass_max_steer) if s < 0 else (-self.pass_max_steer, toward)
+            steer = float(np.clip(steer, lo, hi))
         g = self.steer_gain * steer
         left = float(np.clip(v * (1 + g), -self.max_speed, self.max_speed))
         right = float(np.clip(v * (1 - g), -self.max_speed, self.max_speed))

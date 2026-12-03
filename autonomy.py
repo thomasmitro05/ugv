@@ -5,6 +5,7 @@ YOLO stays available on the EdgeYOLO instance for future semantic tasks
 """
 from __future__ import annotations
 
+import math
 import threading
 import time
 from typing import Any, Callable, Optional
@@ -34,6 +35,8 @@ class Autonomy:
         self.camera = camera
         self._request_imu = request_imu
         self.heading = HeadingTracker()
+        self._imu_log = None   # /tmp/ugv-imu.log while Auto runs
+        self._imu_logged_keys = False
         self._send = send_cmd
         self._is_estopped = is_estopped
         self._set_deadline = set_deadline
@@ -66,6 +69,24 @@ class Autonomy:
         except (TypeError, ValueError):
             return
         self.heading.on_yaw(y)
+        log = self._imu_log
+        if log is not None:
+            try:
+                if not self._imu_logged_keys:
+                    log.write(f"# first IMU message: {msg}\n")
+                    self._imu_logged_keys = True
+                h, g = self.heading.heading, self.heading.goal
+                err = self.heading.error_right()
+                cmd = self._last_cmd
+                log.write(
+                    f"{time.monotonic():.2f} raw_y={y} "
+                    f"hdg={'-' if h is None else f'{math.degrees(h):.1f}'} "
+                    f"goal={'-' if g is None else f'{math.degrees(g):.1f}'} "
+                    f"err={'-' if err is None else f'{math.degrees(err):.1f}'} "
+                    f"L={cmd.left:.2f} R={cmd.right:.2f} rej={self.heading.rejected} | {cmd.reason}\n"
+                )
+            except (OSError, ValueError):
+                pass
 
     def calibrate_heading(self, speed: float = 0.1, spin_sec: float = 1.2) -> tuple[bool, str]:
         """Pivot right in place briefly and learn the IMU yaw sign/units."""
@@ -193,6 +214,11 @@ class Autonomy:
                 return True, "already running"
             self.nav.reset()
             self.heading.start()
+            try:
+                self._imu_log = open("/tmp/ugv-imu.log", "w", buffering=1)
+                self._imu_logged_keys = False
+            except OSError:
+                self._imu_log = None
             self._running = True
             self._error = None
             self._thread = threading.Thread(target=self._loop, daemon=True)
@@ -204,6 +230,12 @@ class Autonomy:
             self._running = False
         self.nav.reset()
         self.heading.stop()
+        log, self._imu_log = self._imu_log, None
+        if log is not None:
+            try:
+                log.close()
+            except OSError:
+                pass
         if send_stop:
             try:
                 self._send(self._stop_cmd)
