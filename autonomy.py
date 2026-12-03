@@ -48,6 +48,7 @@ class Autonomy:
         self._thread: Optional[threading.Thread] = None
         self._running = False
         self._last_cmd = NavCommand(0.0, 0.0, "idle")
+        self._cmd_time = 0.0
         self._error: Optional[str] = None
         self.tier = "edge"
         self.max_speed = max_speed
@@ -159,35 +160,49 @@ class Autonomy:
                 pass
             self._set_deadline(0.0)
 
-    def _loop(self):
-        last_infer = 0.0
-        last_send = 0.0
-        last_imu = 0.0
-        cmd = NavCommand(0.0, 0.0, "starting")
+    def _perceive(self):
+        """Depth + nav on its own thread: inference (~0.4 s on the Pi) must not
+        delay the heartbeat, or the 0.45 s watchdog stops the motors mid-run."""
         while True:
             with self._lock:
                 if not self._running:
                     break
+            t0 = time.monotonic()
+            frame = self.camera.get_frame()
+            if frame is None:
+                self._error = "waiting for camera frame"
+                time.sleep(0.05)
+                continue
+            h, w = frame.shape[:2]
+            depth_info = self.depth.predict(frame)
+            cmd = self.nav.compute(w, h, depth=depth_info,
+                                   goal_err=self.heading.error_right())
+            with self._lock:
+                self._last_cmd = cmd
+                self._cmd_time = time.monotonic()
+            self._error = None
+            time.sleep(max(0.0, self.infer_period - (time.monotonic() - t0)))
+
+    def _loop(self):
+        last_send = 0.0
+        last_imu = 0.0
+        with self._lock:
+            self._last_cmd = NavCommand(0.0, 0.0, "starting")
+            self._cmd_time = time.monotonic()
+        threading.Thread(target=self._perceive, daemon=True).start()
+        while True:
+            with self._lock:
+                if not self._running:
+                    break
+                cmd, cmd_age = self._last_cmd, time.monotonic() - self._cmd_time
             if self._is_estopped():
                 self._error = "stopped by E-STOP"
                 self.stop(send_stop=True)
                 break
 
             now = time.monotonic()
-            if now - last_infer >= self.infer_period:
-                frame = self.camera.get_frame()
-                if frame is None:
-                    self._error = "waiting for camera frame"
-                    time.sleep(0.05)
-                    continue
-                h, w = frame.shape[:2]
-                depth_info = self.depth.predict(frame)
-                cmd = self.nav.compute(w, h, depth=depth_info,
-                                       goal_err=self.heading.error_right())
-                with self._lock:
-                    self._last_cmd = cmd
-                last_infer = now
-                self._error = None
+            if cmd_age > 1.5:
+                cmd = NavCommand(0.0, 0.0, "waiting for depth")
 
             if self._request_imu and now - last_imu >= 0.2:
                 try:
