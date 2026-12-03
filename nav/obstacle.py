@@ -38,18 +38,25 @@ class ObstacleNavigator:
         self.go_full = 0.85      # at/above this, full cruise speed
         # Robot half-width as a fraction of image width: wide at the bumper,
         # narrow at the look-ahead line (perspective)
-        self.body_half_near = 0.40
-        self.body_half_far = 0.08
+        self.body_half_near = 0.45
+        self.body_half_far = 0.11
         self.prefer_straight = 0.25
         self.prefer_current = 0.15
         self.steer_gain = 0.9
         self.min_forward = 0.06  # tracks stall below ~0.05 m/s
         self.backup_duration = 0.7
         self.escape_max = 3.0    # max pivot after a boxed-in backup
+        # The camera can't see beside the robot: after a near obstacle was at a
+        # frame edge, don't steer back toward that side and keep turns gentle
+        # (a hard turn swings the tracked body's rear corner into it).
+        self.edge_strips = 3
+        self.pass_hold = 1.2     # seconds to remember a near obstacle at the edge
+        self.pass_max_steer = 0.4
         self._backup_until = 0.0
         self._escape_until = 0.0
         self._escape_dir = 1.0
         self._heading = 0.0
+        self._side_until = {-1: 0.0, 1: 0.0}
         self._hist: deque = deque(maxlen=2)
 
     def set_speeds(self, cruise_speed: float, max_speed: Optional[float] = None):
@@ -61,6 +68,7 @@ class ObstacleNavigator:
         self._backup_until = 0.0
         self._escape_until = 0.0
         self._heading = 0.0
+        self._side_until = {-1: 0.0, 1: 0.0}
         self._hist.clear()
 
     def _fit(self, clear: np.ndarray) -> np.ndarray:
@@ -102,6 +110,12 @@ class ObstacleNavigator:
         ahead = float(fit[n // 2])
         info = {"clearance": [round(float(c), 2) for c in clear], "ahead": round(ahead, 2)}
 
+        k = self.edge_strips
+        for side, strips in ((-1, clear[:k]), (1, clear[-k:])):
+            if strips.min() < self.stuck:
+                self._side_until[side] = now + self.pass_hold
+        passing = [s for s in (-1, 1) if now < self._side_until[s]]
+
         if now < self._backup_until:
             return self._reverse(info, "backing up")
 
@@ -117,6 +131,8 @@ class ObstacleNavigator:
 
         score = fit - self.prefer_straight * np.abs(angles) \
             - self.prefer_current * np.abs(angles - self._heading)
+        for s in passing:
+            score[np.sign(angles) == s] -= 0.5
         best = int(np.argmax(score))
         best_fit = float(fit[best])
 
@@ -135,11 +151,14 @@ class ObstacleNavigator:
 
         frac = float(np.clip((min(best_fit, ahead) - self.stuck) / (self.go_full - self.stuck), 0, 1))
         v = min(self.max_speed, max(self.min_forward, self.cruise_speed * (0.5 + 0.5 * frac)))
-        g = self.steer_gain * a
+        steer = float(np.clip(a, -self.pass_max_steer, self.pass_max_steer)) if passing else a
+        g = self.steer_gain * steer
         left = float(np.clip(v * (1 + g), -self.max_speed, self.max_speed))
         right = float(np.clip(v * (1 - g), -self.max_speed, self.max_speed))
-        if abs(a) < 0.1:
+        if abs(steer) < 0.1:
             reason = "clear — cruise" if frac >= 1.0 else "slow — tight ahead"
         else:
-            reason = f"steer {'right' if a > 0 else 'left'} {abs(a):.2f}"
-        return NavCommand(left, right, reason, info, a)
+            reason = f"steer {'right' if steer > 0 else 'left'} {abs(steer):.2f}"
+        if passing:
+            reason += " (passing " + "/".join("left" if s < 0 else "right" for s in passing) + ")"
+        return NavCommand(left, right, reason, info, steer)
