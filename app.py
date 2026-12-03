@@ -35,6 +35,8 @@ p.add_argument("--camera-width", type=int, default=640)
 p.add_argument("--camera-height", type=int, default=480)
 p.add_argument("--camera-fps", type=int, default=15)
 p.add_argument("--yolo-model", default="models/yolo11n.onnx", help="ONNX YOLO model for Edge Auto")
+p.add_argument("--depth-model", default="models/depth_anything_v2_small.onnx",
+               help="ONNX depth model for Edge Auto")
 p.add_argument("--auto-speed", type=float, default=0.12, help="Auto cruise speed (m/s)")
 args = p.parse_args()
 
@@ -199,7 +201,8 @@ auto = Autonomy(
     stop_cmd=STOP,
     cruise_speed=min(args.auto_speed, args.max_speed),
     max_speed=args.max_speed,
-    model_name=args.yolo_model,
+    yolo_model=args.yolo_model,
+    depth_model=args.depth_model,
 )
 cam.set_annotator(auto.annotate)
 

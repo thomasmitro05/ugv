@@ -83,12 +83,12 @@
   <button data-s="0.2">Middle</button>
   <button data-s="0.3">Fast</button>
 </div>
-<div class="section">Auto (Edge YOLO)</div>
+<div class="section">Auto (Edge depth + YOLO)</div>
 <div class="auto-row">
   <button type="button" id="auto-start">Start Auto</button>
   <button type="button" id="auto-stop">Stop Auto</button>
 </div>
-<p id="auto-info">Auto idle — creeps forward, turns/stops for detected obstacles.</p>
+<p id="auto-info">Auto idle — depth dodges nearby geometry; YOLO helps on known objects.</p>
 <button id="estop">EMERGENCY STOP</button>
 <button id="rearm">Restart (re-arm) after E-STOP</button>
 <p><small>Hold a button or W/A/S/D to move. Space = emergency stop. Manual drive cancels Auto.<br>Last command: <span id="last">-</span></small></p>
@@ -197,12 +197,13 @@ function renderAuto(a) {
     return;
   }
   if (!autoOn) {
-    $('auto-info').textContent = 'Auto idle — uses dashboard speed as cruise; AI may slow/turn/stop for obstacles.';
+    $('auto-info').textContent = 'Auto idle — dashboard speed = cruise; depth+YOLO may slow/turn/stop.';
     return;
   }
   const ms = a.inference_ms != null ? a.inference_ms + ' ms' : '—';
+  const dClose = a.depth && a.depth.close_score != null ? ' · depth ' + Number(a.depth.close_score).toFixed(2) : '';
   $('auto-info').textContent = (a.reason || 'running')
-    + ' · ' + (a.detection_count || 0) + ' det · infer ' + ms
+    + ' · ' + (a.detection_count || 0) + ' det' + dClose + ' · infer ' + ms
     + ' · L/R ' + Number(a.left).toFixed(2) + '/' + Number(a.right).toFixed(2);
 }
 function render() {
