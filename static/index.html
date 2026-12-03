@@ -48,6 +48,10 @@
   #auto-start{font-weight:700}
   #auto-start.on{background:#d8f0e3}
   #auto-info{color:#444;font-size:13px;min-height:2.6em;margin:0 0 8px}
+  .strat{display:flex;gap:8px;margin:8px 0 4px}
+  .strat button{flex:1;padding:6px;font-size:14px}
+  #tier-info{color:#444;font-size:13px;margin:4px 0}
+  .decision{font-size:13px;padding:4px 0;border-bottom:1px solid #eee;color:#444}
 </style></head><body>
 <h1>Robot Monitor <span id="status">...</span></h1>
 <nav class="tabs">
@@ -83,7 +87,13 @@
   <button data-s="0.2">Middle</button>
   <button data-s="0.3">Fast</button>
 </div>
-<div class="section">Auto (Edge depth)</div>
+<div class="section">Auto (depth)</div>
+<div class="strat">
+  <button type="button" data-strat="auto" class="on">Auto-select</button>
+  <button type="button" data-strat="edge">Edge only</button>
+  <button type="button" data-strat="local">Local only</button>
+</div>
+<p id="tier-info">Local: —</p>
 <div class="auto-row">
   <button type="button" id="auto-start">Start Auto</button>
   <button type="button" id="auto-stop">Stop Auto</button>
@@ -111,9 +121,11 @@
 
   <div class="section">Network</div>
   <div class="metric"><span class="label">Edge (Pi self-check)</span><span class="value" id="c-edge">—</span></div>
-  <div class="metric"><span class="label">Local (nearby PC)</span><span class="value" id="c-local">placeholder</span></div>
+  <div class="metric"><span class="label">Local (nearby PC)</span><span class="value" id="c-local">not connected</span></div>
   <div class="metric"><span class="label">Cloud</span><span class="value" id="c-cloud">placeholder</span></div>
   <div class="metric"><span class="label">Link bandwidth</span><span class="value" id="c-bw">—</span></div>
+  <div class="section">Scheduler decisions</div>
+  <div id="decisions"><div class="decision">none yet</div></div>
   <p id="ctx-age">Waiting for first sample…</p>
 </section>
 
@@ -126,7 +138,7 @@
 const $ = id => document.getElementById(id);
 let estopped = false, dir = null, timer = null, speed = 0.1, tab = 'drive', maxSpeed = 0.3;
 let driveCamOn = localStorage.getItem('driveCamOn') === '1';
-let autoOn = false, calibrating = false;
+let autoOn = false, calibrating = false, autoTier = 'edge';
 const post = (p, b) => fetch('/api/' + p, {method:'POST', keepalive:true,
   headers:{'Content-Type':'application/json'}, body:JSON.stringify(b || {})}).then(r => r.json());
 
@@ -188,9 +200,22 @@ document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => {
   syncCameraStreams();
 });
 
+const TIER_NAME = {edge: 'Edge (Pi)', local: 'Local (Mac)'};
+const ms = v => v == null ? '—' : Math.round(v) + ' ms';
+function renderTier(a) {
+  if (a.strategy) document.querySelectorAll('[data-strat]').forEach(b => b.classList.toggle('on', b.dataset.strat === a.strategy));
+  const l = a.local || {}, s = a.scheduler || {};
+  let t = 'Local: ' + (l.state || '—');
+  if (l.state === 'connected') t += (l.host ? ' (' + l.host + ')' : '') + ' · frame ' + ms(l.latency_ms);
+  t += ' · Pi depth ' + ms(s.edge_ms);
+  if (a.floor_calibrated_local === false) t += ' · Local floor NOT calibrated';
+  $('tier-info').textContent = t;
+}
 function renderAuto(a) {
   if (!a) return;
+  renderTier(a);
   autoOn = !!a.running;
+  autoTier = a.tier;
   $('auto-start').classList.toggle('on', autoOn);
   $('auto-start').disabled = estopped || autoOn;
   $('auto-stop').disabled = !autoOn;
@@ -208,15 +233,16 @@ function renderAuto(a) {
       + (a.heading_calibrated ? '' : ' Heading NOT calibrated (goal hold off).');
     return;
   }
-  const ms = a.inference_ms != null ? a.inference_ms + ' ms' : '—';
   const dClose = a.depth && a.depth.close_score != null ? ' · ahead clear ' + (1 - Number(a.depth.close_score)).toFixed(2) : '';
-  $('auto-info').textContent = (a.reason || 'running') + dClose + ' · infer ' + ms
+  const sch = a.scheduler || {};
+  $('auto-info').textContent = (a.reason || 'running') + dClose
+    + ' · ' + (TIER_NAME[a.tier] || a.tier) + ' (' + (sch.reason || '') + ') ' + ms(a.inference_ms)
     + ' · L/R ' + Number(a.left).toFixed(2) + '/' + Number(a.right).toFixed(2)
     + (a.heading ? ' · heading: ' + a.heading : '')
     + (a.floor_calibrated ? '' : ' · floor not calibrated');
 }
 function render() {
-  $('status').textContent = estopped ? 'Stopped (E-STOP)' : (autoOn ? 'Auto (Edge)' : 'Running');
+  $('status').textContent = estopped ? 'Stopped (E-STOP)' : (autoOn ? 'Auto (' + (autoTier === 'local' ? 'Local' : 'Edge') + ')' : 'Running');
   $('status').style.background = estopped ? '#f2c9c5' : (autoOn ? '#cfe8ff' : '#d8f0e3');
   $('rearm').style.display = estopped ? 'block' : 'none';
   document.querySelectorAll('[data-d]').forEach(b => b.disabled = estopped);
@@ -272,6 +298,12 @@ $('auto-cal').onclick = async () => {
   $('auto-cal').disabled = false;
   $('auto-info').textContent = text;
 };
+document.querySelectorAll('[data-strat]').forEach(b => b.onclick = async () => {
+  try {
+    const r = await post('auto/strategy', {strategy: b.dataset.strat});
+    if (!r.ok) $('msg').textContent = r.error; else renderAuto(r);
+  } catch (e) { $('msg').textContent = 'Could not change strategy'; }
+});
 $('auto-hcal').onclick = async () => {
   if (autoOn || estopped) return;
   calibrating = true;
@@ -353,9 +385,14 @@ function renderContext(c) {
   $('c-edge').textContent = edge.latency_ms == null
     ? (edge.status || '—')
     : edge.latency_ms.toFixed(1) + ' ms (loopback)';
-  $('c-local').textContent = local.status === 'placeholder'
-    ? 'placeholder'
-    : (local.latency_ms == null ? (local.status || '—') : local.latency_ms.toFixed(1) + ' ms');
+  $('c-local').textContent = (local.status || '—')
+    + (local.host ? ' · ' + local.host : '')
+    + (local.latency_ms != null ? ' · ping ' + local.latency_ms.toFixed(1) + ' ms' : '')
+    + (local.frame_ms != null ? ' · frame ' + Math.round(local.frame_ms) + ' ms' : '');
+  const recent = (c.scheduler && c.scheduler.recent) || [];
+  $('decisions').innerHTML = recent.length ? recent.map(d =>
+    '<div class="decision">' + d.time + ' · <b>' + d.tier + '</b> · ' + d.reason.replace(/</g, '&lt;')
+    + (d.fallback_used ? ' (fallback)' : '') + '</div>').join('') : '<div class="decision">none yet</div>';
   $('c-cloud').textContent = cloud.status === 'placeholder'
     ? 'placeholder'
     : (cloud.latency_ms == null ? (cloud.status || '—') : cloud.latency_ms.toFixed(1) + ' ms');

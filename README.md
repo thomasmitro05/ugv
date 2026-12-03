@@ -50,8 +50,13 @@ Tuning knobs live at the top of `nav/obstacle.py` (`stuck`, `go_full`,
 | Tier | Depth (nav) | Detector (semantic, later) | Status |
 |------|-------------|----------------------------|--------|
 | Edge (Pi) | Depth Anything V2 Small ONNX | YOLO11n ONNX (unused in Auto) | **depth nav** |
-| Local (PC) | DA-V2 Base | YOLO11s | later |
+| Local (Mac) | DA-V2 Base ONNX (CoreML) | YOLO11s | **depth nav** (`local_server/`) |
 | Cloud | DA-V2 Large | YOLO11m | later |
+
+A rule-based **scheduler** picks Edge or Local for every frame (dashboard:
+Auto-select / Edge only / Local only) and falls back to the Pi if the Mac
+fails. Mac setup: `./local_server/setup_mac.sh` once, then join `ugv-pi` and
+run `./local_server/run.sh`.
 
 Edge uses **ONNX Runtime only** (no PyTorch on the Pi).
 `./install_pi_yolo.sh` installs deps and downloads `models/depth_anything_v2_small.onnx`
@@ -69,10 +74,11 @@ Drive tab: **Start Auto** / **Stop Auto**, enable camera preview for the obstacl
 The floor in front of the robot is always close, so Auto only reacts to things
 that stick up **above the empty floor**. Once per camera position:
 
-1. Point the robot at clear floor (nothing in the cyan wedge).
+1. Point the robot at clear floor (nothing within about a metre ahead).
 2. Press **Calibrate floor** on the Drive tab.
 
-The profile is saved to `models/floor_baseline.json` (not in git). Recalibrate if
+The profile is saved per depth model (`models/floor_baseline*.json`, not in git);
+with the Mac connected, one press calibrates both models. Recalibrate if
 you move/tilt the camera or Auto misbehaves on a very different floor. Without it,
 Auto falls back to a rough per-frame floor estimate.
 
@@ -82,7 +88,7 @@ In the preview, floor should look blue and obstacles red/orange.
 
 - **Camera:** open the Camera tab for the live USB video stream, or use
   **Show camera on Drive** to preview while driving (preference is saved).
-- **Auto:** Start Auto for Edge depth reactive driving.
+- **Auto:** pick a strategy (Auto-select / Edge only / Local only), then Start Auto.
 - **Move:** hold an arrow button (or W/A/S/D / arrow keys). Release to stop.
   Left and right spin the robot in place.
 - **Speed:** use the slider for any speed up to `--max-speed`, or Slow / Middle / Fast

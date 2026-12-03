@@ -1,0 +1,6 @@
+# Local tier (MacBook): ONNX Runtime ships CoreML acceleration on Apple Silicon.
+onnxruntime
+onnx            # only for fixing the model input size at setup
+numpy
+opencv-python-headless
+flask

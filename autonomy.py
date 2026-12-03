@@ -1,4 +1,4 @@
-"""Edge Auto loop: camera → depth → obstacle nav → UART speeds.
+"""Auto loop: camera → depth (Edge or Local, chosen by the scheduler) → obstacle nav → UART speeds.
 
 YOLO stays available on the EdgeYOLO instance for future semantic tasks
 (follow / find) but is not loaded or run during reactive Auto.
@@ -12,8 +12,10 @@ from typing import Any, Callable, Optional
 
 from inference.edge_depth import EdgeDepth, draw_depth_overlay
 from inference.edge_yolo import EdgeYOLO, draw_detections
+from inference.remote import RemoteTier
 from nav.heading import HeadingTracker, analyze_spin
 from nav.obstacle import ObstacleNavigator, NavCommand
+from scheduler import Scheduler
 
 
 class Autonomy:
@@ -30,7 +32,10 @@ class Autonomy:
         yolo_model: str = "models/yolo11n.onnx",
         depth_model: str = "models/depth_anything_v2_small.onnx",
         infer_hz: float = 2.5,
+        local_hz: float = 8.0,
         request_imu: Optional[Callable[[], None]] = None,
+        local: Optional[RemoteTier] = None,
+        context_fn: Optional[Callable[[], dict]] = None,
     ):
         self.camera = camera
         self._request_imu = request_imu
@@ -46,14 +51,18 @@ class Autonomy:
         self.yolo = EdgeYOLO(model_name=yolo_model)
         self.depth = EdgeDepth(model_name=depth_model)
         self.nav = ObstacleNavigator(cruise_speed=cruise_speed, max_speed=max_speed)
+        self.local = local or RemoteTier("local")
+        self.scheduler = Scheduler(self.local, context_fn)
         self.infer_period = 1.0 / max(0.5, infer_hz)
+        self.local_period = 1.0 / max(0.5, local_hz)
         self._lock = threading.Lock()
         self._thread: Optional[threading.Thread] = None
         self._running = False
         self._last_cmd = NavCommand(0.0, 0.0, "idle")
         self._cmd_time = 0.0
         self._error: Optional[str] = None
-        self.tier = "edge"
+        self.tier = "edge"          # tier that produced the latest depth frame
+        self.cycle_ms: Optional[float] = None
         self.max_speed = max_speed
 
     def set_cruise_speed(self, speed: float):
@@ -140,21 +149,31 @@ class Autonomy:
         self.heading.save(cal)
         return True, msg
 
+    def set_strategy(self, strategy: str) -> bool:
+        return self.scheduler.set_strategy(strategy)
+
     def status(self) -> dict[str, Any]:
         with self._lock:
             cmd = self._last_cmd
             depth = self.depth.last_info.to_dict() if self.depth.last_info else None
             depth_ms = self.depth.last_inference_ms
+            local = self.local.status()
+            active_model = self.depth.last_model_id or self.depth.model_id
+            local_model = local.get("model")
             return {
                 "running": self._running,
                 "tier": self.tier,
+                "strategy": self.scheduler.strategy,
+                "scheduler": self.scheduler.status(),
+                "local": local,
                 "nav": "depth",
                 "model": self.yolo.model_name,
-                "depth_model": self.depth.model_name,
+                "depth_model": active_model,
                 "model_ready": self.depth.ready,
                 "yolo_ready": self.yolo.ready,
                 "depth_ready": self.depth.ready,
                 "inference_ms": depth_ms,
+                "cycle_ms": None if self.cycle_ms is None else round(self.cycle_ms, 1),
                 "yolo_ms": None,
                 "depth_ms": depth_ms,
                 "reason": cmd.reason,
@@ -165,14 +184,18 @@ class Autonomy:
                 "detections": [],
                 "detection_count": 0,
                 "depth": depth,
-                "floor_calibrated": self.depth.floor_calibrated,
+                "floor_calibrated": self.depth.floor_calibrated_for(active_model),
+                "floor_calibrated_edge": self.depth.floor_calibrated,
+                "floor_calibrated_local": (self.depth.floor_calibrated_for(local_model)
+                                           if local_model else None),
                 "heading": self.heading.status(),
                 "heading_calibrated": self.heading.calibrated,
                 "error": self._error or self.depth.error,
             }
 
     def calibrate_floor(self, samples: int = 5) -> tuple[bool, str]:
-        """Record the empty-floor depth profile. Robot must face clear floor."""
+        """Record the empty-floor depth profile for the Pi model, and for the Local
+        model too if it's connected. Robot must face clear floor."""
         with self._lock:
             if self._running:
                 return False, "stop Auto before calibrating"
@@ -187,7 +210,22 @@ class Autonomy:
             if f is not None:
                 frames.append(f)
             time.sleep(0.2)
-        return self.depth.calibrate_floor(frames)
+        ok, msg = self.depth.calibrate_floor(frames)
+        if not ok:
+            return ok, msg
+        msg = f"Edge: {msg}"
+        if self.local.available:
+            results = [self.local.infer_depth(f) for f in frames]
+            disps = [r.disparity for r in results if r is not None]
+            model = next((r.model for r in results if r is not None), None)
+            if model:
+                lok, lmsg = self.depth.save_floor(model, disps)
+                msg += f"; Local: {lmsg}"
+            else:
+                msg += f"; Local failed ({self.local.last_error})"
+        else:
+            msg += "; Local not connected (calibrate again once it is)"
+        return True, msg
 
     def annotate(self, frame):
         with self._lock:
@@ -209,6 +247,13 @@ class Autonomy:
             return False, err
         if not self.depth.load():
             return False, self.depth.error or "depth model failed to load"
+        if self.scheduler.edge_ms is None:
+            # The scheduler compares tiers, so measure the Pi once up front
+            f = self.camera.get_frame()
+            if f is not None:
+                t = time.perf_counter()
+                if self.depth.predict(f) is not None:
+                    self.scheduler.report_edge((time.perf_counter() - t) * 1000.0)
         with self._lock:
             if self._running:
                 return True, "already running"
@@ -223,7 +268,7 @@ class Autonomy:
             self._error = None
             self._thread = threading.Thread(target=self._loop, daemon=True)
             self._thread.start()
-        return True, "auto started (edge depth)"
+        return True, f"auto started ({self.scheduler.strategy})"
 
     def stop(self, send_stop: bool = True):
         with self._lock:
@@ -243,6 +288,26 @@ class Autonomy:
                 pass
             self._set_deadline(0.0)
 
+    def _depth(self, frame):
+        """Depth for one frame on the tier the scheduler picks; Edge covers a Local failure."""
+        h, w = frame.shape[:2]
+        d = self.scheduler.decide(speed=self.nav.cruise_speed)
+        if d.tier == "local":
+            res = self.local.infer_depth(frame)
+            if res is not None:
+                self.tier = "local"
+                return self.depth.process(res.disparity, w, h, res.model, res.rtt_ms)
+            if self.scheduler.strategy == "local":
+                self.tier = "local"
+                return None   # Local only: stop rather than switch models mid-experiment
+            self.scheduler.fallback(d, self.local.last_error)
+        t = time.perf_counter()
+        info = self.depth.predict(frame)
+        if info is not None:
+            self.scheduler.report_edge((time.perf_counter() - t) * 1000.0)
+        self.tier = "edge"
+        return info
+
     def _perceive(self):
         """Depth + nav on its own thread: inference (~0.4 s on the Pi) must not
         delay the heartbeat, or the 0.45 s watchdog stops the motors mid-run."""
@@ -257,14 +322,19 @@ class Autonomy:
                 time.sleep(0.05)
                 continue
             h, w = frame.shape[:2]
-            depth_info = self.depth.predict(frame)
-            cmd = self.nav.compute(w, h, depth=depth_info,
-                                   goal_err=self.heading.error_right())
+            depth_info = self._depth(frame)
+            if depth_info is None and self.tier == "local":
+                cmd = NavCommand(0.0, 0.0, f"Local unavailable — stopped ({self.local.last_error or 'no server'})")
+            else:
+                cmd = self.nav.compute(w, h, depth=depth_info,
+                                       goal_err=self.heading.error_right())
             with self._lock:
                 self._last_cmd = cmd
                 self._cmd_time = time.monotonic()
             self._error = None
-            time.sleep(max(0.0, self.infer_period - (time.monotonic() - t0)))
+            self.cycle_ms = (time.monotonic() - t0) * 1000.0
+            period = self.local_period if self.tier == "local" else self.infer_period
+            time.sleep(max(0.0, period - (time.monotonic() - t0)))
 
     def _loop(self):
         last_send = 0.0

@@ -9,6 +9,7 @@ from flask import Flask, Response, jsonify, request, send_from_directory
 import context_monitor
 from autonomy import Autonomy
 from camera import Camera
+from inference.remote import RemoteTier
 
 def default_uart():
     """Pi 5: /dev/serial0 is the debug header (ttyAMA10), not the 40-pin GPIO UART."""
@@ -39,6 +40,10 @@ p.add_argument("--yolo-model", default="models/yolo11n.onnx",
 p.add_argument("--depth-model", default="models/depth_anything_v2_small.onnx",
                help="ONNX depth model for Edge Auto nav")
 p.add_argument("--auto-speed", type=float, default=0.12, help="Auto cruise speed (m/s)")
+p.add_argument("--local-url", default=None,
+               help="fixed Local-tier server URL (default: the server announces itself)")
+p.add_argument("--strategy", default="auto", choices=["auto", "edge", "local"],
+               help="scheduler strategy at startup (changeable on the dashboard)")
 args = p.parse_args()
 
 cam = Camera(args.camera, args.camera_width, args.camera_height, args.camera_fps)
@@ -195,8 +200,23 @@ if ser:
     threading.Thread(target=serial_reader, daemon=True).start()
     threading.Thread(target=battery_poller, daemon=True).start()
 
+local = RemoteTier("local")
+if args.local_url:
+    local.set_url(args.local_url)
+
+
+def scheduler_context():
+    return {
+        "battery_pct": battery["percent"],
+        "cpu_pct": context_monitor.cpu_percent(),
+        "temp_c": context_monitor.gpu_info()["temp_c"],
+    }
+
+
 auto = Autonomy(
     camera=cam,
+    local=local,
+    context_fn=scheduler_context,
     send_cmd=lambda msg: send(msg, force=False, track=True),
     is_estopped=lambda: estopped,
     set_deadline=set_deadline,
@@ -208,6 +228,7 @@ auto = Autonomy(
     depth_model=args.depth_model,
     request_imu=(lambda: send({"T": 126}, force=True, track=False)) if ser else None,
 )
+auto.set_strategy(args.strategy)
 cam.set_annotator(auto.annotate)
 
 app = Flask(__name__, static_folder="static")
@@ -232,13 +253,50 @@ def context():
     snap["mock"] = args.mock
     snap["last_rx"] = last_rx
     st = auto.status()
+    loc = st["local"]
+    snap["network"]["local"] = {
+        "role": "nearby_computer",
+        "host": loc["host"] or loc["url"],
+        "latency_ms": loc["net_ms"],
+        "frame_ms": loc["latency_ms"],
+        "status": loc["state"],
+    }
     snap["inference"] = {
         "tier": st["tier"],
         "running": st["running"],
         "inference_ms": st["inference_ms"],
-        "model": st["model"],
+        "model": st["depth_model"],
     }
+    snap["scheduler"] = st["scheduler"]
     return jsonify(snap)
+
+@app.post("/api/local/hello")
+def local_hello():
+    """The Local-tier server announces itself here every ~2 s."""
+    b = request.get_json(silent=True) or {}
+    try:
+        port = int(b.get("port", 8500))
+    except (TypeError, ValueError):
+        return jsonify(ok=False, error="bad port"), 400
+    local.hello(request.remote_addr, port, b)
+    return jsonify(ok=True)
+
+@app.route("/api/scheduler/config", methods=["GET", "POST"])
+def scheduler_config():
+    """Read or change scheduler thresholds, e.g. {"default_tier": "local", "max_latency_ms": 300}."""
+    if request.method == "POST":
+        ok, msg = auto.scheduler.update_config(request.get_json(silent=True) or {})
+        if not ok:
+            return jsonify(ok=False, error=msg), 400
+    return jsonify(ok=True, config=auto.scheduler.status()["config"])
+
+@app.post("/api/auto/strategy")
+def auto_strategy():
+    """Scheduler strategy: auto (rule-based), edge (Edge only), local (Local only)."""
+    b = request.get_json(silent=True) or {}
+    if not auto.set_strategy(str(b.get("strategy", ""))):
+        return jsonify(ok=False, error="strategy must be auto, edge or local"), 400
+    return jsonify(ok=True, **auto.status())
 
 @app.get("/api/camera/status")
 def camera_status():
@@ -285,8 +343,6 @@ def auto_stop():
 @app.post("/api/auto/calibrate")
 def auto_calibrate():
     """Record the empty-floor depth profile (point the robot at clear floor first)."""
-    if args.mock:
-        return jsonify(ok=False, error="camera disabled in --mock"), 503
     ok, msg = auto.calibrate_floor()
     return jsonify(ok=ok, message=msg, **auto.status()), (200 if ok else 409)
 

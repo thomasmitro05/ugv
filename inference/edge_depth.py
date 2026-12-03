@@ -1,4 +1,4 @@
-"""Edge monocular depth via Depth Anything V2 Small ONNX (onnxruntime).
+"""Monocular depth via Depth Anything V2 ONNX (onnxruntime): Small on the Pi, Base on Local.
 
 The model outputs relative inverse depth (disparity): larger = closer. Each frame
 is scaled against the floor at the bottom of the image, then compared with a
@@ -108,25 +108,42 @@ def _clearance(obs: np.ndarray) -> np.ndarray:
     )
 
 
+def baseline_path_for(model_id: str) -> Path:
+    """Each depth model scales disparity differently, so each gets its own floor profile."""
+    if model_id == DEFAULT_MODEL.stem:
+        return FLOOR_BASELINE_PATH
+    return ROOT / "models" / f"floor_baseline_{model_id}.json"
+
+
 class EdgeDepth:
+    """Runs a DA-V2 ONNX model and/or turns disparity (from any tier) into clearance."""
+
     def __init__(
         self,
         model_name: str | Path | None = None,
         imgsz: int = 280,
         baseline_path: str | Path | None = None,
+        providers: Optional[Sequence[str]] = None,
+        threads: Optional[int] = 2,
     ):
         # imgsz must be divisible by 14 for DA-V2 ViT
         self.imgsz = max(14, int(round(imgsz / 14) * 14))
         self.model_name = str(model_name or DEFAULT_MODEL)
-        self.baseline_path = Path(baseline_path or FLOOR_BASELINE_PATH)
+        self._own_baseline = Path(baseline_path) if baseline_path else None
+        self.providers = list(providers or ["CPUExecutionProvider"])
+        self.threads = threads
         self._session = None
         self._input_name = "pixel_values"
         self._error: Optional[str] = None
-        self._floor_profile: Optional[np.ndarray] = None
-        self._floor_loaded = False
+        self._floor: dict[str, Optional[np.ndarray]] = {}
         self.last_inference_ms: Optional[float] = None
         self.last_depth: Optional[np.ndarray] = None  # HxW obstacle map 0..1
         self.last_info: Optional[DepthInfo] = None
+        self.last_model_id: Optional[str] = None
+
+    @property
+    def model_id(self) -> str:
+        return Path(self.model_name).stem
 
     @property
     def ready(self) -> bool:
@@ -138,8 +155,10 @@ class EdgeDepth:
 
     @property
     def floor_calibrated(self) -> bool:
-        self._load_baseline()
-        return self._floor_profile is not None
+        return self.floor_calibrated_for(self.model_id)
+
+    def floor_calibrated_for(self, model_id: str) -> bool:
+        return self._profile(model_id) is not None
 
     def load(self) -> bool:
         if self._session is not None:
@@ -164,10 +183,11 @@ class EdgeDepth:
             return False
         try:
             opts = ort.SessionOptions()
-            opts.intra_op_num_threads = 2
-            self._session = ort.InferenceSession(
-                str(path), sess_options=opts, providers=["CPUExecutionProvider"]
-            )
+            if self.threads:
+                opts.intra_op_num_threads = self.threads
+            available = ort.get_available_providers()
+            providers = [p for p in self.providers if p in available] or ["CPUExecutionProvider"]
+            self._session = ort.InferenceSession(str(path), sess_options=opts, providers=providers)
             self._input_name = self._session.get_inputs()[0].name
             self.model_name = str(path)
             self._error = None
@@ -177,17 +197,23 @@ class EdgeDepth:
             self._session = None
             return False
 
-    def _load_baseline(self):
-        if self._floor_loaded:
-            return
-        self._floor_loaded = True
-        try:
-            data = json.loads(self.baseline_path.read_text())
-            prof = np.asarray(data["rows"], dtype=np.float32)
-            if prof.ndim == 1 and prof.size >= 8:
-                self._floor_profile = prof
-        except (OSError, ValueError, KeyError, TypeError):
-            self._floor_profile = None
+    def _baseline_path(self, model_id: str) -> Path:
+        if self._own_baseline is not None and model_id == self.model_id:
+            return self._own_baseline
+        return baseline_path_for(model_id)
+
+    def _profile(self, model_id: str) -> Optional[np.ndarray]:
+        if model_id not in self._floor:
+            prof = None
+            try:
+                data = json.loads(self._baseline_path(model_id).read_text())
+                prof = np.asarray(data["rows"], dtype=np.float32)
+                if prof.ndim != 1 or prof.size < 8:
+                    prof = None
+            except (OSError, ValueError, KeyError, TypeError):
+                prof = None
+            self._floor[model_id] = prof
+        return self._floor[model_id]
 
     def _disparity(self, frame) -> np.ndarray:
         blob = self._preprocess(frame)
@@ -197,34 +223,58 @@ class EdgeDepth:
             raise ValueError(f"unexpected depth shape {disp.shape}")
         return disp
 
+    def disparity(self, frame) -> Optional[np.ndarray]:
+        """Raw model output (larger = closer), or None if the model can't run."""
+        if not self.load() or self._session is None or frame is None:
+            return None
+        try:
+            return self._disparity(frame)
+        except Exception as e:
+            self._error = str(e)
+            return None
+
     def predict(self, frame) -> Optional[DepthInfo]:
         if not self.load() or self._session is None or frame is None:
             return None
-        self._load_baseline()
         t0 = time.perf_counter()
         try:
-            norm = _floor_normalize(self._disparity(frame))
-            if self._floor_profile is not None:
-                base = _profile_to_rows(self._floor_profile, norm.shape[0])
+            disp = self._disparity(frame)
+        except Exception as e:
+            self._error = str(e)
+            return None
+        ms = (time.perf_counter() - t0) * 1000.0
+        h, w = frame.shape[:2]
+        return self.process(disp, w, h, self.model_id, ms)
+
+    def process(self, disp: np.ndarray, frame_w: int, frame_h: int,
+                model_id: Optional[str] = None, infer_ms: Optional[float] = None) -> Optional[DepthInfo]:
+        """Disparity from any tier → per-strip clearance, using that model's floor profile."""
+        model_id = model_id or self.model_id
+        try:
+            norm = _floor_normalize(np.asarray(disp, dtype=np.float32))
+            profile = self._profile(model_id)
+            if profile is not None:
+                base = _profile_to_rows(profile, norm.shape[0])
             else:
                 # Uncalibrated fallback: assume most of each row is floor
                 base = np.percentile(norm, 30, axis=1).astype(np.float32)
             obstacle = np.clip((norm - base[:, None]) / EXCESS_FULL, 0.0, 1.0)
 
-            h, w = frame.shape[:2]
             small = cv2.resize(obstacle, (SUMMARY_W, SUMMARY_H), interpolation=cv2.INTER_AREA)
             clear = _clearance(small)
             info = DepthInfo(
                 clearance=[round(float(c), 3) for c in clear],
                 close_score=float(1.0 - clear[N_STRIPS // 2]),
-                map_h=h,
-                map_w=w,
-                floor_calibrated=self._floor_profile is not None,
+                map_h=frame_h,
+                map_w=frame_w,
+                floor_calibrated=profile is not None,
             )
-            info.inference_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            if infer_ms is not None:
+                info.inference_ms = round(float(infer_ms), 1)
             self.last_inference_ms = info.inference_ms
-            self.last_depth = cv2.resize(obstacle, (w, h), interpolation=cv2.INTER_LINEAR)
+            self.last_depth = cv2.resize(obstacle, (frame_w, frame_h), interpolation=cv2.INTER_LINEAR)
             self.last_info = info
+            self.last_model_id = model_id
             self._error = None
             return info
         except Exception as e:
@@ -232,31 +282,38 @@ class EdgeDepth:
             return None
 
     def calibrate_floor(self, frames: Sequence) -> tuple[bool, str]:
-        """Record the empty-floor profile from frames of clear floor and save it."""
+        """Record this model's empty-floor profile from frames of clear floor."""
         if not self.load() or self._session is None:
             return False, self._error or "depth model not loaded"
-        profiles = []
+        disps = []
         for f in frames:
             if f is None:
                 continue
             try:
-                profiles.append(_row_profile(_floor_normalize(self._disparity(f))))
+                disps.append(self._disparity(f))
             except Exception as e:
                 return False, f"calibration failed: {e}"
+        return self.save_floor(self.model_id, disps)
+
+    def save_floor(self, model_id: str, disparities: Sequence[np.ndarray]) -> tuple[bool, str]:
+        """Save the empty-floor profile for model_id from disparities of clear floor."""
+        profiles = [_row_profile(_floor_normalize(np.asarray(d, dtype=np.float32)))
+                    for d in disparities if d is not None]
         if not profiles:
             return False, "no camera frames for calibration"
         prof = np.median(np.stack(profiles), axis=0).astype(np.float32)
+        path = self._baseline_path(model_id)
         try:
-            self.baseline_path.parent.mkdir(parents=True, exist_ok=True)
-            self.baseline_path.write_text(json.dumps({
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({
+                "model": model_id,
                 "rows": [round(float(v), 4) for v in prof],
                 "frames": len(profiles),
                 "created": time.strftime("%Y-%m-%d %H:%M:%S"),
             }))
         except OSError as e:
             return False, f"could not save floor baseline: {e}"
-        self._floor_profile = prof
-        self._floor_loaded = True
+        self._floor[model_id] = prof
         return True, f"floor calibrated from {len(profiles)} frames"
 
     def _preprocess(self, frame) -> np.ndarray:
