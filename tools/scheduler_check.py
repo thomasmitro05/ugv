@@ -43,9 +43,15 @@ def main():
         check("Pi CPU 95%", "local", 0.1, cpu_pct=95),
         check("Pi 83 C", "local", 0.1, temp_c=83),
     ]
-    local.ms = 500
-    results.append(check("fast but Local slow (500 ms)", "edge", 0.3))
+    local.ms = 700
+    results.append(check("Local slower than Edge and over cap", "edge", 0.3))
+    # Hotspot: Local over the absolute cap but still faster than a hot/slow Pi
+    local.ms = 580
+    s.edge_ms = 640.0   # set directly; report_edge() is an EMA
+    results.append(check("Local over cap but faster + Pi hot", "local", 0.1, temp_c=84))
+    results.append(check("Local over cap but faster + Pi slow", "local", 0.1))
     local.ms, local.available, local.state = 170, False, "down"
+    s.edge_ms = 420.0
     results.append(check("low battery but Local down", "edge", 0.1, battery_pct=10))
     local.available, local.state = True, "connected"
     s.set_strategy("edge")

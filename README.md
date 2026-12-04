@@ -93,9 +93,9 @@ In the preview, floor should look blue and obstacles red/orange.
   Left and right spin the robot in place.
 - **Speed:** use the slider for any speed up to `--max-speed`, or Slow / Middle / Fast
   presets (0.1 / 0.2 / 0.3). Auto uses this as its cruise speed.
-- **Stop:** the Stop button sends a zero-speed command.
-- **Emergency stop:** press the red button or the Space bar. The robot stops
-  and the drive buttons lock. Press "Restart (re-arm)" to unlock them.
+- **Stop:** the Stop button or Space — zero-speed, cancels Auto, drive stays unlocked.
+- **Emergency stop:** the red button or Enter. The robot stops and the drive
+  buttons lock. Press "Restart (re-arm)" to unlock them.
 - **Last command:** shown at the bottom of the page. In mock mode the same
   commands print in the Pi's terminal, e.g. `-> {'T': 1, 'L': 0.1, 'R': 0.1}`.
 

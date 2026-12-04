@@ -103,7 +103,7 @@
 <p id="auto-info">Auto idle — depth dodges nearby geometry; backs up if too close to turn.</p>
 <button id="estop">EMERGENCY STOP</button>
 <button id="rearm">Restart (re-arm) after E-STOP</button>
-<p><small>Hold a button or W/A/S/D to move. Space = emergency stop. Manual drive cancels Auto.<br>Last command: <span id="last">-</span></small></p>
+<p><small>Hold a button or W/A/S/D to move. Space = stop · Enter = emergency stop. Manual drive cancels Auto.<br>Last command: <span id="last">-</span></small></p>
 </section>
 
 <section id="panel-context" class="panel">
@@ -328,14 +328,18 @@ document.querySelectorAll('[data-d]').forEach(b => {
 });
 document.querySelectorAll('[data-s]').forEach(b => b.onclick = () => setSpeed(+b.dataset.s, true));
 $('speed').oninput = () => setSpeed($('speed').value, false);
-$('stop').onclick = () => { halt(false); post('stop'); autoOn = false; renderAuto({running:false}); };
+function softStop() {
+  halt(false); post('stop'); autoOn = false; renderAuto({running:false});
+}
+$('stop').onclick = softStop;
 $('estop').onclick = estop;
 $('rearm').onclick = async () => { await post('rearm'); estopped = false; $('msg').textContent = ''; render(); };
 window.onblur = () => halt();
 
 const KEYS = {w:'forward', s:'backward', a:'left', d:'right', arrowup:'forward', arrowdown:'backward', arrowleft:'left', arrowright:'right', q:'forward_left', e:'forward_right', z:'backward_left', c:'backward_right'};
 document.addEventListener('keydown', e => {
-  if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) estop(); return; }
+  if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) softStop(); return; }
+  if (e.code === 'Enter') { e.preventDefault(); if (!e.repeat) estop(); return; }
   const d = KEYS[e.key.toLowerCase()]; if (d && !e.repeat) { e.preventDefault(); go(d); }
 });
 document.addEventListener('keyup', e => { if (KEYS[e.key.toLowerCase()] === dir) halt(); });

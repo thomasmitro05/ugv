@@ -6,6 +6,8 @@ Strategies: "auto" (rules below), "edge" (Edge only), "local" (Local only, no fa
 Auto rules, first match wins (SDS §3.1.3, thresholds in SchedulerConfig):
   1. Local not connected / down            -> edge
   2. Local round trip > max_latency_ms     -> edge
+     UNLESS Local is still faster than Edge (hotspot RTTs often sit near the
+     cap; bouncing then would flip-flop with rules 3-5)
   3. Battery below low_battery_pct         -> local  (saves Pi power)
   4. Pi CPU above max_cpu_pct / too hot    -> local
   5. Edge too slow for the driving speed   -> local  (if Local is faster)
@@ -14,7 +16,7 @@ Auto rules, first match wins (SDS §3.1.3, thresholds in SchedulerConfig):
   6. otherwise                             -> default_tier
 Leaving the current tier needs `switch_confirm` matching decisions in a row and
 at least `min_hold_s` since the last switch, except moving to Edge because Local
-broke (rules 1-2) or a frame failed, which is immediate.
+is unavailable / worse than Edge (rules 1-2) or a frame failed, which is immediate.
 Decisions go to the event log ("scheduler" events) whenever the tier, rule,
 fallback or strategy changes.
 """
@@ -33,7 +35,7 @@ STRATEGIES = ("auto", "edge", "local")
 @dataclass
 class SchedulerConfig:
     default_tier: str = "edge"
-    max_latency_ms: float = 350.0
+    max_latency_ms: float = 550.0   # hotspot RTT; 350 was fine on same-machine mock
     low_battery_pct: float = 25.0
     max_cpu_pct: float = 90.0
     max_temp_c: float = 80.0
@@ -135,8 +137,12 @@ class Scheduler:
         if not self.local.available:
             return "edge", f"local {ctx['local']}", "local_unavailable", True
         local_ms = ctx.get("local_ms")
+        edge_ms = ctx.get("edge_ms")
         if local_ms is not None and local_ms > c.max_latency_ms:
-            return "edge", f"local slow ({local_ms:.0f} > {c.max_latency_ms:.0f} ms)", "local_latency", True
+            # Keep Local if it's still beating Edge — otherwise rules 3-5 fight this one
+            if edge_ms is None or local_ms >= edge_ms:
+                return ("edge", f"local slow ({local_ms:.0f} > {c.max_latency_ms:.0f} ms)",
+                        "local_latency", True)
         batt = ctx.get("battery_pct")
         if batt is not None and batt < c.low_battery_pct:
             return "local", f"low battery ({batt:.0f}%)", "low_battery", False
@@ -146,7 +152,6 @@ class Scheduler:
         temp = ctx.get("temp_c")
         if temp is not None and temp > c.max_temp_c:
             return "local", f"Pi hot ({temp:.0f} °C)", "pi_hot", False
-        edge_ms = ctx.get("edge_ms")
         if speed > 0.01 and edge_ms is not None:
             budget = c.reaction_dist_m / speed * 1000.0
             if edge_ms > budget and (local_ms is None or local_ms < edge_ms):
