@@ -150,11 +150,30 @@ class EventLog:
         threading.Thread(target=self._ticker, name="ugv-log-ticker", daemon=True).start()
 
     def _recover(self):
-        """Segments left open by a crash or power loss get packed on startup."""
+        """Segments left open by a crash or power loss get packed on startup.
+        Corrupt/empty outbox archives are dropped so they can't block uploads."""
         for p in self.outbox.glob("*.part"):
             p.unlink(missing_ok=True)
+        for p in self.outbox.glob("*.tar.gz.part"):
+            p.unlink(missing_ok=True)
+        for p in list(self.outbox_files()):
+            if not self._archive_ok(p):
+                self.log.warning("dropping corrupt outbox file %s (%d bytes)", p.name, _size(p))
+                p.unlink(missing_ok=True)
+                self.pruned += 1
         for f in sorted(self.active_dir.glob("*.jsonl")):
             self._pack(f.stem)
+
+    @staticmethod
+    def _archive_ok(path: Path) -> bool:
+        """True if path is a non-empty .tar.gz with at least one member."""
+        if _size(path) < 24:
+            return False
+        try:
+            with tarfile.open(path, "r:gz") as tar:
+                return any(tar)  # memberless gzip reads as "empty file"
+        except (OSError, tarfile.TarError):
+            return False
 
     def _ticker(self):
         last_health = last_disk = 0.0
@@ -298,19 +317,24 @@ class EventLog:
         src = self.active_dir / f"{name}.jsonl"
         snaps = self.active_dir / f"{name}_snaps"
         dst = self.outbox / f"{name}.tar.gz"
-        part = dst.with_suffix(".part")
+        part = dst.with_name(dst.name + ".part")  # foo.tar.gz.part (not foo.tar.part)
         try:
             if src.exists() and src.stat().st_size > 0:
                 with tarfile.open(part, "w:gz") as tar:
                     tar.add(src, arcname="events.jsonl")
                     if snaps.is_dir():
                         for p in sorted(snaps.iterdir()):
-                            tar.add(p, arcname=f"snaps/{p.name}")
-                os.replace(part, dst)
+                            if p.is_file() and p.stat().st_size > 0:
+                                tar.add(p, arcname=f"snaps/{p.name}")
+                if not self._archive_ok(part):
+                    self.log.warning("packing %s produced an empty archive — discarded", name)
+                    part.unlink(missing_ok=True)
+                else:
+                    os.replace(part, dst)
             src.unlink(missing_ok=True)
             if snaps.is_dir():
                 shutil.rmtree(snaps, ignore_errors=True)
-        except OSError:
+        except (OSError, tarfile.TarError):
             self.log.exception("packing %s failed", name)
             part.unlink(missing_ok=True)
             return
@@ -359,7 +383,17 @@ class Uploader:
     def _ready(self) -> bool:
         return bool(self.remote.available and self.remote.url and not self.busy_fn())
 
+    def _drop(self, path: Path, why: str):
+        """Remove a bad outbox file so it can't block the rest of the queue."""
+        self.log.warning("dropping %s: %s", path.name, why)
+        path.unlink(missing_ok=True)
+        self.elog.pruned += 1
+        self.last_error = why
+
     def _send(self, path: Path) -> bool:
+        if not self.elog._archive_ok(path):
+            self._drop(path, f"corrupt or empty ({_size(path)} bytes)")
+            return True   # keep going through the outbox
         data = path.read_bytes()
         digest = hashlib.sha256(data).hexdigest()
         u = urlparse(self.remote.url)
@@ -367,7 +401,9 @@ class Uploader:
         conn = cls(u.hostname, u.port or (443 if u.scheme == "https" else 80), timeout=30)
         try:
             conn.request("POST", f"/logs/upload?name={quote(path.name)}", body=data,
-                         headers={"Content-Type": "application/gzip", "X-SHA256": digest})
+                         headers={"Content-Type": "application/gzip",
+                                  "Content-Length": str(len(data)),
+                                  "X-SHA256": digest})
             r = conn.getresponse()
             body = r.read()
         except Exception as e:
@@ -380,8 +416,13 @@ class Uploader:
         except ValueError:
             msg = {}
         if r.status != 200 or not msg.get("ok") or msg.get("sha256") != digest:
-            self.last_error = msg.get("error") or f"HTTP {r.status}"
-            self.log.warning("upload of %s failed: %s", path.name, self.last_error)
+            err = msg.get("error") or f"HTTP {r.status}"
+            # Permanent: bad archive / name. Transient: network, checksum (retry).
+            if "unpack failed" in err or "empty" in err or "bad name" in err:
+                self._drop(path, err)
+                return True
+            self.last_error = err
+            self.log.warning("upload of %s failed: %s", path.name, err)
             return False
         path.unlink(missing_ok=True)
         self.sent += 1

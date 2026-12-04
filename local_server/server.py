@@ -139,6 +139,8 @@ def logs_upload():
     if not NAME_RE.match(name):
         return jsonify(ok=False, error="bad name"), 400
     data = request.get_data()
+    if not data:
+        return jsonify(ok=False, error="empty file"), 400
     digest = hashlib.sha256(data).hexdigest()
     if digest != request.headers.get("X-SHA256"):
         return jsonify(ok=False, error="checksum mismatch"), 400
@@ -150,7 +152,10 @@ def logs_upload():
         shutil.rmtree(tmp, ignore_errors=True)
         tmp.mkdir(parents=True)
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
-            tar.extractall(tmp, filter="data")
+            members = [m for m in tar.getmembers() if m.isfile()]
+            if not members:
+                raise tarfile.ReadError("empty file")
+            tar.extractall(tmp, members=members, filter="data")
         shutil.rmtree(dest, ignore_errors=True)
         tmp.rename(dest)
     except (OSError, tarfile.TarError) as e:

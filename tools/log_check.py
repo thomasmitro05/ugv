@@ -95,6 +95,18 @@ def main():
     elog._check_disk()
     check("resumes", not elog.paused)
 
+    # Corrupt/empty outbox file must not block the queue
+    bad = root / "outbox" / "20260101-120000_idle.tar.gz"
+    bad.write_bytes(b"")
+    check("empty archive detected", not elog._archive_ok(bad))
+    # memberless gzip also counts as empty
+    import gzip, io
+    buf = io.BytesIO()
+    with gzip.GzipFile(fileobj=buf, mode="wb"):
+        pass
+    bad.write_bytes(buf.getvalue())
+    check("memberless gzip detected", not elog._archive_ok(bad))
+
     # upload against a fake Local server
     received = {}
 
@@ -138,7 +150,16 @@ def main():
     check("uploads after a failed try, deletes only on confirm",
           wait_for(lambda: not any("_run" in p.name for p in elog.outbox_files()), 8))
     check("server got the run file", any("_run" in n for n in received))
+    check("corrupt outbox file was dropped", not bad.exists())
     srv.shutdown()
+
+    # Startup recovery drops leftover corrupt archives
+    bad2 = root / "outbox" / "20260102-000000_idle.tar.gz"
+    bad2.write_bytes(b"")
+    elog2 = L.EventLog(root, outbox_cap_mb=300, min_free_mb=0)
+    elog2.start()
+    time.sleep(0.2)
+    check("recover drops empty outbox file", not bad2.exists())
     print("all passed")
 
 
